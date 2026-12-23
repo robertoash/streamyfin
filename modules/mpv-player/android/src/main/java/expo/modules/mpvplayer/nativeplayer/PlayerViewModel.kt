@@ -240,6 +240,7 @@ class PlayerViewModel : PlayerEngine.Delegate {
     // Set on every user/remote seek; the next progress tick reports
     // didSeek=true so the JS coordinator sends an immediate progress report.
     private var pendingSeekReport = false
+    private val resumeRepublish = ResumeRepublish()
     private var speedBeforeHold: Double? = null
     private var currentItemId: String? = null
     private var isTearingDown = false
@@ -1199,6 +1200,9 @@ class PlayerViewModel : PlayerEngine.Delegate {
         if (!isScrubbing) {
             displayPosition = position
         }
+        if (!isScrubbing && resumeRepublish.shouldRepublish(position)) {
+            onPlaybackStateSync?.invoke()
+        }
 
         val didSeek = pendingSeekReport
         pendingSeekReport = false
@@ -1220,10 +1224,18 @@ class PlayerViewModel : PlayerEngine.Delegate {
         }
     }
 
+    override fun onPlaybackRestarted(position: Double, duration: Double, cacheSeconds: Double) {
+        onPositionChanged(position, duration, cacheSeconds)
+        // seekTo published the requested target; mpv restarted at this clock,
+        // the keyframe it landed on (hr-seek=no).
+        if (!isTearingDown) onPlaybackStateSync?.invoke()
+    }
+
     override fun onPauseChanged(isPaused: Boolean) {
         if (isTearingDown) return
         val playing = !isPaused
         isPlaying = playing
+        resumeRepublish.onPauseChanged(isPaused, authoritativePosition)
         if (playing) {
             Choreographer.getInstance().postFrameCallback(frameCallback)
             scheduleAutoHide()
