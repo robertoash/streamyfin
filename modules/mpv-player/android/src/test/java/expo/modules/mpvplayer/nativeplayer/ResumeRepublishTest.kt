@@ -23,6 +23,15 @@ class ResumeRepublishTest {
     }
 
     @Test
+    fun republishesOnceWhenTheClockMovesAfterARestart() {
+        val republish = ResumeRepublish()
+        republish.onStarted(position = 600.0)
+        assertFalse(republish.shouldRepublish(600.0))
+        assertTrue(republish.shouldRepublish(600.04))
+        assertFalse(republish.shouldRepublish(601.04))
+    }
+
+    @Test
     fun ticksWithoutAResumeDoNotRepublish() {
         assertFalse(ResumeRepublish().shouldRepublish(42.0))
     }
