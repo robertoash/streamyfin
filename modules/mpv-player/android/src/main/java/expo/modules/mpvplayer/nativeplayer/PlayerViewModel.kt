@@ -1248,7 +1248,9 @@ class PlayerViewModel : PlayerEngine.Delegate {
         onPositionChanged(position, duration, cacheSeconds)
         // seekTo published the requested target; mpv restarted at this clock,
         // the keyframe it landed on (hr-seek=no).
-        if (!isTearingDown) onPlaybackStateSync?.invoke()
+        if (isTearingDown) return
+        onPlaybackStateSync?.invoke()
+        if (isPlaying) resumeRepublish.onStarted(position)
     }
 
     override fun onPauseChanged(isPaused: Boolean) {
@@ -1274,6 +1276,7 @@ class PlayerViewModel : PlayerEngine.Delegate {
     override fun onLoadingChanged(isLoading: Boolean) {
         if (isTearingDown) return
         isBuffering = isLoading
+        if (!isLoading && isPlaying) resumeRepublish.onStarted(authoritativePosition)
         onPlaybackStateSync?.invoke()
         emit?.invoke("onPlaybackStateChange", mapOf(
             "isPaused" to !isPlaying,

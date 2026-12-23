@@ -1210,6 +1210,7 @@ class MPVLayerRenderer(
             "paused-for-cache" -> {
                 if (value != _isLoading) {
                     _isLoading = value
+                    if (!value) lastProgressUpdateTime = 0L
                     mainHandler.post { delegate?.onLoadingChanged(value) }
                 }
             }
@@ -1298,6 +1299,7 @@ class MPVLayerRenderer(
             MPVLib.MPV_EVENT_PLAYBACK_RESTART -> {
                 // Video playback has started/restarted (including after seek)
                 _isSeeking = false
+                lastProgressUpdateTime = 0L
                 // mpv's clock where it restarted: after a seek, the keyframe it
                 // landed on (hr-seek=no) rather than the requested target.
                 // Posted before the loading change so the session's next state
