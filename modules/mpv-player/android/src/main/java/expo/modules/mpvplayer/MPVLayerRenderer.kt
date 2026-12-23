@@ -1356,6 +1356,7 @@ class MPVLayerRenderer(
                 if (!value && _isSeeking) return
                 if (value != _isLoading) {
                     _isLoading = value
+                    if (!value) lastProgressUpdateTime = 0L
                     mainHandler.post { delegate?.onLoadingChanged(value) }
                 }
             }
