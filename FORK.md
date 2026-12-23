@@ -6,7 +6,7 @@ Fork-only, not offered upstream: on Android phones and tablets the **Native** pl
 
 | Branch | Holds |
 |---|---|
-| `streamyfin-fix` (default) | upstream release tag + the fix + the fork's identity (`app.config.ts`), `scripts/fork-release-apk.sh`, this file |
+| `streamyfin-fix` (default) | upstream release tag + the fix + the fork's identity (`app.config.ts`, `utils/sentry.ts`: no reports to upstream's Sentry), `scripts/fork-release-apk.sh`, this file |
 | `fix/media-session-true-position` | the fix alone on upstream `develop`: the upstream pull request's branch |
 
 ## Rebuild on a new upstream release
