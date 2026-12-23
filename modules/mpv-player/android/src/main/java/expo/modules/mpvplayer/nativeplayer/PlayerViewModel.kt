@@ -1720,6 +1720,7 @@ class PlayerViewModel : PlayerEngine.Delegate {
         val playing = !isPaused
         isPlaying = playing
         namePlayButton(playing)
+        anchorOnEngineClock()
         resumeRepublish.onPauseChanged(isPaused, authoritativePosition)
         if (playing) {
             Choreographer.getInstance().postFrameCallback(frameCallback)
