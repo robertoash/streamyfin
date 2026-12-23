@@ -1325,6 +1325,9 @@ class MPVLayerRenderer(
             "pause" -> {
                 if (value != _isPaused) {
                     _isPaused = value
+                    // The first time-pos after an unpause is where mpv really
+                    // restarted: let it through the throttle at once.
+                    if (!value) lastProgressUpdateTime = 0L
                     // time-pos notifications are throttled while playing, and
                     // seekTo's cache is optimistic. Read the physical clock so
                     // an immediate pause report includes the stopped frame.
@@ -1489,6 +1492,7 @@ class MPVLayerRenderer(
                 _isSeeking = false
                 activeSeekReportRequestId = null
                 _isLoading = false
+                lastProgressUpdateTime = 0L
                 // Paused seeks may have no further time-pos notification.
                 // Persist the decoder's final clock before releasing readiness.
                 mainHandler.post {
@@ -1502,6 +1506,10 @@ class MPVLayerRenderer(
                         } else if (requestId == null) {
                             delegate?.onPositionChanged(position, duration, cache)
                         }
+                        // mpv's clock where it restarted: after a seek, the keyframe it
+                        // landed on (hr-seek=no) rather than the requested target.
+                        // Before the loading change so the session's next state carries it.
+                        delegate?.onPlaybackRestarted(position, duration, cache)
                     }
                     if (wasLoading) delegate?.onLoadingChanged(false)
                 }
