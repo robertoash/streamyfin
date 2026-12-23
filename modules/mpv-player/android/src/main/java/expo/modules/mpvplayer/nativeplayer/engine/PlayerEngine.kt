@@ -52,6 +52,9 @@ interface PlayerEngine {
         fun onTracksReady()
         fun onError(message: String)
         fun onVideoDimensionsChanged(width: Int, height: Int)
+        /** mpv restarted playback (after a seek, or at the start) at [position], its own clock. */
+        fun onPlaybackRestarted(position: Double, duration: Double, cacheSeconds: Double) =
+            onPositionChanged(position, duration, cacheSeconds)
         fun onPlaybackEnded() {}
         fun onChaptersChanged(chapters: List<Map<String, Any>>) {}
         // Dead on Android (no HDR detection); kept for iOS parity.

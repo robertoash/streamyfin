@@ -1201,6 +1201,9 @@ class MPVLayerRenderer(
             "pause" -> {
                 if (value != _isPaused) {
                     _isPaused = value
+                    // The first time-pos after an unpause is where mpv really
+                    // restarted: let it through the throttle at once.
+                    if (!value) lastProgressUpdateTime = 0L
                     mainHandler.post { delegate?.onPauseChanged(value) }
                 }
             }
@@ -1295,6 +1298,14 @@ class MPVLayerRenderer(
             MPVLib.MPV_EVENT_PLAYBACK_RESTART -> {
                 // Video playback has started/restarted (including after seek)
                 _isSeeking = false
+                // mpv's clock where it restarted: after a seek, the keyframe it
+                // landed on (hr-seek=no) rather than the requested target.
+                // Posted before the loading change so the session's next state
+                // carries it.
+                mpv?.getPropertyDouble("time-pos")?.takeIf { it.isFinite() && it >= 0 }?.let { clock ->
+                    cachedPosition = clock
+                    mainHandler.post { delegate?.onPlaybackRestarted(clock, cachedDuration, cachedCacheSeconds) }
+                }
                 if (_isLoading) {
                     _isLoading = false
                     mainHandler.post { delegate?.onLoadingChanged(false) }
