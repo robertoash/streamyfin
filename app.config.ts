@@ -4,6 +4,11 @@ import "tsx/cjs";
 import { execFileSync } from "node:child_process";
 import type { ConfigContext, ExpoConfig } from "expo/config";
 
+// Streamyfin Fix installs beside the official app: its own name and
+// application id, everything else upstream's.
+const FORK_NAME = "Streamyfin Fix";
+const FORK_ANDROID_PACKAGE = "com.fredrikburmester.streamyfin.fix";
+
 // Build metadata, injected into `extra.build` and read at runtime via
 // expo-constants (see utils/version.ts). Sources in priority order:
 // EAS cloud build → GitHub Actions → explicit EXPO_PUBLIC_* → local git → null.
@@ -81,6 +86,17 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   if (process.env.GOOGLE_SERVICES_JSON) {
     androidConfig.googleServicesFile = process.env.GOOGLE_SERVICES_JSON;
   }
+
+  // scripts/fork-release-apk.sh passes, through upstream's GOOGLE_SERVICES_JSON,
+  // a google-services file whose client carries the fork's application id.
+  config.name = FORK_NAME;
+  config.android = {
+    ...config.android,
+    package: FORK_ANDROID_PACKAGE,
+    ...(process.env.GOOGLE_SERVICES_JSON
+      ? { googleServicesFile: process.env.GOOGLE_SERVICES_JSON }
+      : {}),
+  };
 
   config.extra = { ...config.extra, build: buildMeta };
 
