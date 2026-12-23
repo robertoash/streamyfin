@@ -576,8 +576,7 @@ class PlayerViewModel : PlayerEngine.Delegate {
         speed = newSpeed
         engine?.setSpeed(newSpeed)
         emit?.invoke("onSpeedChange", mapOf("speed" to newSpeed))
-        anchorOnEngineClock()
-        onPlaybackStateSync?.invoke()
+        publishRateChange()
         scheduleAutoHide()
     }
 
@@ -587,8 +586,7 @@ class PlayerViewModel : PlayerEngine.Delegate {
         speedBeforeHold = speed
         isHoldSpeedActive = true
         engine?.setSpeed(uiOptions.holdToSpeedRate)
-        anchorOnEngineClock()
-        onPlaybackStateSync?.invoke()
+        publishRateChange()
     }
 
     fun stopHoldSpeed() {
@@ -597,7 +595,16 @@ class PlayerViewModel : PlayerEngine.Delegate {
         val original = speedBeforeHold ?: 1.0
         speedBeforeHold = null
         engine?.setSpeed(original)
+        publishRateChange()
+    }
+
+    /**
+     * Publishes the new rate from mpv's clock at the change, then once more
+     * from the first tick at which mpv runs at it.
+     */
+    private fun publishRateChange() {
         anchorOnEngineClock()
+        if (isPlaying) resumeRepublish.onRateChanged(playbackRate)
         onPlaybackStateSync?.invoke()
     }
 
@@ -1223,7 +1230,7 @@ class PlayerViewModel : PlayerEngine.Delegate {
         if (!isScrubbing) {
             displayPosition = position
         }
-        if (!isScrubbing && resumeRepublish.shouldRepublish(position)) {
+        if (!isScrubbing && resumeRepublish.shouldRepublish(position, SystemClock.elapsedRealtime())) {
             onPlaybackStateSync?.invoke()
         }
 
