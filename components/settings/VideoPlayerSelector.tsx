@@ -24,7 +24,7 @@ const PLAYER_OPTIONS: { key: string; value: VideoPlayer }[] = [
 ];
 
 /**
- * Lets iPhone users choose between the fully-native iOS player (the
+ * Lets phone and tablet users choose between the fully-native player (the
  * default) and the MPV-based player. Renders nothing on platforms where
  * the native player doesn't ship.
  */
@@ -33,7 +33,7 @@ export const VideoPlayerSelector: React.FC<ViewProps> = ({ ...props }) => {
   const { t } = useTranslation();
 
   // Display the EFFECTIVE choice: an unset preference resolves to Native
-  // on iPhone, so the row never shows a stale "MPV" for users who never
+  // on phones and tablets, so the row never shows a stale "MPV" for users who never
   // picked anything.
   const activePlayer = getActiveVideoPlayer(settings);
 

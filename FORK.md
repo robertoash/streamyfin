@@ -2,6 +2,8 @@
 
 [streamyfin/streamyfin](https://github.com/streamyfin/streamyfin)'s latest release plus one fix: the Android native player republishes the media session from mpv's own clock after a seek and after a resume, so apps following the session (subtitle overlays, watches, car displays) stay in sync. Installs beside the official app as **Streamyfin Fix** (`com.fredrikburmester.streamyfin.fix`, official icon).
 
+Fork-only, not offered upstream: on Android phones and tablets the **Native** player is the default (upstream defaults to Classic, which publishes no media session). A saved choice in Settings > Video player still wins.
+
 | Branch | Holds |
 |---|---|
 | `streamyfin-fix` (default) | upstream release tag + the fix + the fork's identity (`app.config.ts`), `scripts/fork-release-apk.sh`, this file |

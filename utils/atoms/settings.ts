@@ -217,8 +217,8 @@ export const isExoPlayerSupported =
 
 /**
  * Whether the fully-native player is available on the current platform.
- * It ships for iPhone/iPad and Android mobile/tablet (not TV); on iOS it is
- * the default, on Android it is currently opt-in via settings.
+ * It ships for iPhone/iPad and Android mobile/tablet (not TV) and is the
+ * default on both.
  */
 export const isNativePlayerSupported =
   (Platform.OS === "ios" || Platform.OS === "android") &&
@@ -275,7 +275,7 @@ export const getActiveVideoPlayerEngine = (
  * getActiveVideoPlayerEngine, so this function says nothing about the
  * engine (use getActivePlayerType for that).
  *
- * On iPhone/iPad the chrome is the default: an unset `videoPlayer` (user
+ * On phones and tablets the chrome is the default: an unset `videoPlayer` (user
  * never chose) or an explicit `Native` selection resolves to Native, while
  * an explicit MPV choice is the opt-out and wins. On Apple TV (tvOS 26+) the
  * chrome is likewise the default with `nativeVideoPlayerTV` as the opt-out;
@@ -306,7 +306,7 @@ export const getActiveVideoPlayer = (
   }
   if (
     isNativePlayerSupported &&
-    ((Platform.OS === "ios" && settings?.videoPlayer === undefined) ||
+    (settings?.videoPlayer === undefined ||
       settings?.videoPlayer === VideoPlayer.Native)
   ) {
     return VideoPlayer.Native;
