@@ -127,7 +127,7 @@ class MediaSessionController(
         }
 
         val positionMs = (viewModel.displayPosition * 1000).toLong()
-        val speedFloat = if (isPlaying) viewModel.speed.toFloat() else 0f
+        val speedFloat = if (isPlaying) viewModel.playbackRate.toFloat() else 0f
 
         val actions = PlaybackState.ACTION_PLAY or
                 PlaybackState.ACTION_PAUSE or

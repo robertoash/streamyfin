@@ -157,6 +157,10 @@ class PlayerViewModel : PlayerEngine.Delegate {
         ))
     }
     var isHoldSpeedActive by mutableStateOf(false)
+
+    /** The rate mpv is playing at: the hold rate while hold-to-speed is held. */
+    val playbackRate: Double
+        get() = if (isHoldSpeedActive) uiOptions.holdToSpeedRate else speed
     var isPipActive by mutableStateOf(false)
     var errorMessage by mutableStateOf<String?>(null)
     var isZoomedToFill by mutableStateOf(false)
@@ -270,8 +274,7 @@ class PlayerViewModel : PlayerEngine.Delegate {
             if (isPlaying && hasAuthoritativePosition && !isScrubbing && !isBuffering) {
                 if (lastTickNanos != 0L) {
                     val deltaSec = (frameTimeNanos - lastTickNanos) / 1_000_000_000.0
-                    val currentSpeed = if (isHoldSpeedActive) (uiOptions.holdToSpeedRate) else speed
-                    val newPos = displayPosition + (deltaSec * currentSpeed)
+                    val newPos = displayPosition + (deltaSec * playbackRate)
                     if (duration > 0 && newPos <= duration) {
                         displayPosition = newPos
                         checkSegmentsAndCountdown(newPos)
@@ -573,6 +576,7 @@ class PlayerViewModel : PlayerEngine.Delegate {
         speed = newSpeed
         engine?.setSpeed(newSpeed)
         emit?.invoke("onSpeedChange", mapOf("speed" to newSpeed))
+        anchorOnEngineClock()
         onPlaybackStateSync?.invoke()
         scheduleAutoHide()
     }
@@ -583,6 +587,8 @@ class PlayerViewModel : PlayerEngine.Delegate {
         speedBeforeHold = speed
         isHoldSpeedActive = true
         engine?.setSpeed(uiOptions.holdToSpeedRate)
+        anchorOnEngineClock()
+        onPlaybackStateSync?.invoke()
     }
 
     fun stopHoldSpeed() {
@@ -591,6 +597,20 @@ class PlayerViewModel : PlayerEngine.Delegate {
         val original = speedBeforeHold ?: 1.0
         speedBeforeHold = null
         engine?.setSpeed(original)
+        anchorOnEngineClock()
+        onPlaybackStateSync?.invoke()
+    }
+
+    /**
+     * Moves the position onto mpv's latest clock before a publish: time-pos
+     * ticks reach here only once a second, and session followers extrapolate
+     * from the published position at the published rate.
+     */
+    private fun anchorOnEngineClock() {
+        if (!hasAuthoritativePosition || isScrubbing) return
+        val clock = engine?.currentPosition?.takeIf { it.isFinite() && it >= 0 } ?: return
+        authoritativePosition = clock
+        displayPosition = clock
     }
 
     // MARK: - Scrubbing (Phone Touch)
