@@ -57,7 +57,12 @@ export default ({ config }: ConfigContext): ExpoConfig => {
 
     config.plugins?.push([
       "react-native-google-cast",
-      { useDefaultExpandedMediaControls: true },
+      {
+        useDefaultExpandedMediaControls: true,
+        // The plugin's default "+" resolves cast-framework 23, whose mediarouter
+        // 1.9.0-beta01 needs compileSdk 37 and AGP 9.1: more than this release has.
+        androidPlayServicesCastFrameworkVersion: "22.3.1",
+      },
     ]);
 
     config.plugins?.push([
