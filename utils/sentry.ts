@@ -341,7 +341,17 @@ export const classifyOutgoingEvent = (
 };
 
 const initializeSentry = () => {
-  if (initialized || !SENTRY_DSN || !reportsFromThisBuild()) return;
+  // Streamyfin Fix (fork): its id carries the official prefix, which
+  // applicationIdKind takes for a sideload re-sign; a fork must not report
+  // to the upstream project.
+  if (
+    initialized ||
+    !SENTRY_DSN ||
+    !reportsFromThisBuild() ||
+    readNative(() => Application.applicationId) ===
+      "com.fredrikburmester.streamyfin.fix"
+  )
+    return;
   initialized = true;
   try {
     // Build-identity tags so an event can be pinned to an exact source state.
