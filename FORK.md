@@ -13,7 +13,7 @@
 2. `git rebase --onto <new tag> "$(git describe --tags --abbrev=0 streamyfin-fix)" streamyfin-fix`; resolve conflicts keeping upstream's code plus the fork's changes.
 3. `git push --force-with-lease origin streamyfin-fix`
 4. On a machine without the key: `store-apk-key streamyfin-fix --restore`.
-5. `idle-run scripts/fork-release-apk.sh`: the SHA-256 it prints equals `store-apk-key streamyfin-fix --check`'s.
+5. `JAVA_HOME=<a JDK 17> idle-run scripts/fork-release-apk.sh`: the SHA-256 it prints equals `store-apk-key streamyfin-fix --check`'s.
 6. `"$ANDROID_HOME"/build-tools/*/aapt2 dump badging ~/.cache/streamyfin-fix/streamyfin-fix.apk | head -n1` names `com.fredrikburmester.streamyfin.fix`.
 
 Once an official release contains the fix, the release watch says so: go back to the official app and stop rebuilding.
