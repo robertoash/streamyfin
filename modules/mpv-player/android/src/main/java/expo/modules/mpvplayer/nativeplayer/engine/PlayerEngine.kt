@@ -52,8 +52,5 @@ interface PlayerEngine : ChromeEngine, RenderingEngine {
      * The transport delegate under the name its implementers use (the chrome's view model and
      * the embedded view); the engines hold it as [TransportEngine.Delegate].
      */
-    interface Delegate : TransportEngine.Delegate {
-        /** mpv restarted playback (after a seek, or at the start) at [position], its own clock; already reported as progress. */
-        fun onPlaybackRestarted(position: Double, duration: Double, cacheSeconds: Double) {}
-    }
+    interface Delegate : TransportEngine.Delegate
 }
