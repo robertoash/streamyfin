@@ -11,6 +11,7 @@ export type { TVActorCardProps } from "./TVActorCard";
 export { TVActorCard } from "./TVActorCard";
 export type { TVBackdropProps } from "./TVBackdrop";
 export { TVBackdrop } from "./TVBackdrop";
+export { TVBelowTabBar, useTVBelowTabBarContentTop } from "./TVBelowTabBar";
 // Core components
 export type { TVButtonProps } from "./TVButton";
 export { TVButton } from "./TVButton";
@@ -20,6 +21,8 @@ export type { TVCastCrewTextProps } from "./TVCastCrewText";
 export { TVCastCrewText } from "./TVCastCrewText";
 export type { TVCastSectionProps } from "./TVCastSection";
 export { TVCastSection } from "./TVCastSection";
+export type { TVCollectionsSectionProps } from "./TVCollectionsSection";
+export { TVCollectionsSection } from "./TVCollectionsSection";
 // Player control components
 export type { TVControlButtonProps } from "./TVControlButton";
 export { TVControlButton } from "./TVControlButton";

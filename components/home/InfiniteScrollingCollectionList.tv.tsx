@@ -6,11 +6,12 @@ import {
   useInfiniteQuery,
 } from "@tanstack/react-query";
 import { useSegments } from "expo-router";
-import { useCallback, useMemo, useRef } from "react";
+import React, { useCallback, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
   FlatList,
+  useWindowDimensions,
   View,
   type ViewProps,
 } from "react-native";
@@ -18,13 +19,15 @@ import { Text } from "@/components/common/Text";
 import { getItemNavigation } from "@/components/common/TouchableItemRouter";
 import { TVFocusablePoster } from "@/components/tv/TVFocusablePoster";
 import { TVPosterCard } from "@/components/tv/TVPosterCard";
+import { TV_CONTENT_REFRESH_MS } from "@/constants/Query";
 import { useScaledTVPosterSizes } from "@/constants/TVPosterSizes";
 import { useScaledTVSizes } from "@/constants/TVSizes";
 import { useScaledTVTypography } from "@/constants/TVTypography";
 import useRouter from "@/hooks/useAppRouter";
+import { useTVContentPolling } from "@/hooks/useTVContentPolling";
 import { useTVItemActionModal } from "@/hooks/useTVItemActionModal";
-import { SortByOption, SortOrderOption } from "@/utils/atoms/filters";
 import { useSettings } from "@/utils/atoms/settings";
+import { recentlyAddedSeeAllParams } from "@/utils/library/seeAll";
 import { scaleSize } from "@/utils/scaleSize";
 
 // Extra padding to accommodate scale animation (1.05x) and glow shadow
@@ -44,6 +47,7 @@ interface Props extends ViewProps {
   isFirstSection?: boolean;
   onItemFocus?: (item: BaseItemDto) => void;
   parentId?: string;
+  collectionType?: BaseItemDto["CollectionType"];
 }
 
 type Typography = ReturnType<typeof useScaledTVTypography>;
@@ -113,7 +117,7 @@ const TVSeeAllCard: React.FC<{
   );
 };
 
-export const InfiniteScrollingCollectionList: React.FC<Props> = ({
+const InfiniteScrollingCollectionListComponent: React.FC<Props> = ({
   title,
   orientation = "vertical",
   disabled = false,
@@ -126,11 +130,12 @@ export const InfiniteScrollingCollectionList: React.FC<Props> = ({
   isFirstSection = false,
   onItemFocus,
   parentId,
+  collectionType,
   ...props
 }) => {
   const typography = useScaledTVTypography();
-  const posterSizes = useScaledTVPosterSizes();
   const sizes = useScaledTVSizes();
+  const posterSizes = sizes.posters;
   const ITEM_GAP = sizes.gaps.item;
   const effectivePageSize = Math.max(1, pageSize);
   const router = useRouter();
@@ -148,6 +153,7 @@ export const InfiniteScrollingCollectionList: React.FC<Props> = ({
     [onItemFocus],
   );
 
+  const polling = useTVContentPolling(queryKey);
   const { data, isLoading, isFetchingNextPage, hasNextPage, fetchNextPage } =
     useInfiniteQuery({
       queryKey: queryKey,
@@ -160,8 +166,8 @@ export const InfiniteScrollingCollectionList: React.FC<Props> = ({
         return allPages.reduce((acc, page) => acc + page.length, 0);
       },
       initialPageParam: 0,
-      staleTime: 60 * 1000,
-      refetchInterval: 60 * 1000,
+      staleTime: TV_CONTENT_REFRESH_MS,
+      refetchInterval: polling,
       refetchOnWindowFocus: false,
       refetchOnReconnect: true,
       enabled,
@@ -186,8 +192,23 @@ export const InfiniteScrollingCollectionList: React.FC<Props> = ({
     return deduped;
   }, [data]);
 
+  const { width: windowWidth } = useWindowDimensions();
   const itemWidth =
     orientation === "horizontal" ? posterSizes.episode : posterSizes.poster;
+  const stride = itemWidth + ITEM_GAP;
+  const visibleCardCount = Math.max(
+    4,
+    Math.ceil((windowWidth - sizes.padding.horizontal) / stride) + 1,
+  );
+
+  const getItemLayout = useCallback(
+    (_data: ArrayLike<BaseItemDto> | null | undefined, index: number) => ({
+      length: stride,
+      offset: sizes.padding.horizontal + stride * index,
+      index,
+    }),
+    [sizes.padding.horizontal, stride],
+  );
 
   const handleItemPress = useCallback(
     (item: BaseItemDto) => {
@@ -209,17 +230,18 @@ export const InfiniteScrollingCollectionList: React.FC<Props> = ({
     // recently added. The `fromSeeAll` flag tells the detail page to (a) collapse
     // the libraries stack so the native tab can't auto-pop it back to the list, and
     // (b) intercept Back to route to the library list so the user can switch
-    // libraries. See app/(auth)/(tabs)/(libraries)/[libraryId].tsx.
+    // libraries. See app/(auth)/(tabs)/(libraries,pinned)/[libraryId].tsx.
     router.push({
       pathname: "/[libraryId]",
       params: {
         libraryId: parentId,
-        sortBy: SortByOption.DateCreated,
-        sortOrder: SortOrderOption.Descending,
+        ...recentlyAddedSeeAllParams(collectionType),
         fromSeeAll: "true",
       },
     } as any);
-  }, [router, parentId]);
+  }, [router, parentId, collectionType]);
+
+  const preferEpisodeImage = settings?.useEpisodeImagesForNextUp;
 
   const renderItem = useCallback(
     ({ item, index }: { item: BaseItemDto; index: number }) => {
@@ -230,12 +252,13 @@ export const InfiniteScrollingCollectionList: React.FC<Props> = ({
           <TVPosterCard
             item={item}
             orientation={orientation}
-            onPress={() => handleItemPress(item)}
-            onLongPress={() => showItemActions(item)}
+            onPress={handleItemPress}
+            onLongPress={showItemActions}
             hasTVPreferredFocus={isFirstItem}
-            onFocus={() => handleItemFocus(item)}
+            onFocus={handleItemFocus}
             width={itemWidth}
-            preferEpisodeImage={settings?.useEpisodeImagesForNextUp}
+            calloutFontSize={typography.callout}
+            preferEpisodeImage={preferEpisodeImage}
             displayShowName={displayShowName}
           />
         </View>
@@ -245,11 +268,13 @@ export const InfiniteScrollingCollectionList: React.FC<Props> = ({
       orientation,
       isFirstSection,
       itemWidth,
+      typography.callout,
       handleItemPress,
       showItemActions,
       handleItemFocus,
       ITEM_GAP,
-      settings?.useEpisodeImagesForNextUp,
+      preferEpisodeImage,
+      displayShowName,
     ],
   );
 
@@ -294,7 +319,7 @@ export const InfiniteScrollingCollectionList: React.FC<Props> = ({
             paddingVertical: sizes.gaps.small,
           }}
         >
-          {[1, 2, 3, 4, 5].map((i) => (
+          {Array.from({ length: visibleCardCount }, (_, i) => (
             <View key={i} style={{ width: itemWidth }}>
               <View
                 style={{
@@ -339,8 +364,9 @@ export const InfiniteScrollingCollectionList: React.FC<Props> = ({
           showsHorizontalScrollIndicator={false}
           onEndReached={handleEndReached}
           onEndReachedThreshold={0.5}
-          initialNumToRender={4}
-          maxToRenderPerBatch={2}
+          initialNumToRender={visibleCardCount}
+          maxToRenderPerBatch={visibleCardCount}
+          getItemLayout={getItemLayout}
           windowSize={3}
           removeClippedSubviews={false}
           maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
@@ -402,3 +428,7 @@ export const InfiniteScrollingCollectionList: React.FC<Props> = ({
     </View>
   );
 };
+
+export const InfiniteScrollingCollectionList = React.memo(
+  InfiniteScrollingCollectionListComponent,
+);

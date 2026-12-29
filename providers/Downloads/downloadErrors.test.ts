@@ -1,10 +1,10 @@
-import { classifyDownloadError } from "./downloadErrors";
+import { classifyDownloadError, downloadFailureReason } from "./downloadErrors";
 
 const environment = { kind: "environment" };
 const reportedAs = (detail: string) => ({ kind: "report", detail });
 
 // The ways the native downloaders word a download the server refused:
-// - Android (OkHttpDownloadManager.kt): "HTTP error: <code> <reason phrase>",
+// - Android (FileTransfer.kt): "HTTP error: <code> <reason phrase>",
 //   the phrase being the server's own and empty over HTTP/2
 // - iOS (BackgroundDownloaderModule.swift): "HTTP error: <code>" from the
 //   session delegate, "Server responded with HTTP <code>" when a transfer
@@ -14,6 +14,15 @@ const refusals = (status: number, reason: string): [string][] => [
   [`HTTP error: ${status} `],
   [`HTTP error: ${status}`],
   [`Server responded with HTTP ${status}`],
+];
+
+// A proxy's sign-in or the portal of a hotel's Wi-Fi, sent as a success in place of the file.
+const webPages = [
+  ...refusals(200, "OK"),
+  ...refusals(206, "Partial Content"),
+  ["Server responded with HTTP 200 and no file"],
+  // Android, which gives no status.
+  ["The server sent a web page instead of the file"],
 ];
 
 describe("classifyDownloadError — the user's environment", () => {
@@ -98,6 +107,13 @@ describe("classifyDownloadError — HTTP statuses", () => {
     },
   );
 
+  test.each(webPages)(
+    "a web page sent as a success is the network's: %j",
+    (error) => {
+      expect(classifyDownloadError(error)).toEqual(environment);
+    },
+  );
+
   test.each([
     ...refusals(403, "Forbidden"),
     ...refusals(404, "Not Found"),
@@ -147,8 +163,10 @@ describe("classifyDownloadError — HTTP statuses", () => {
 // What the natives report that is neither a status nor the environment.
 describe("classifyDownloadError — everything else", () => {
   test.each([
-    // Android, OkHttpDownloadManager.kt
-    ["Failed to get response body"],
+    // Android, FileTransfer.kt and PartialFile.kt
+    ["The server sent an empty file"],
+    ["The file changed on the server"],
+    ["The file does not have the length the server gave"],
     ["Failed to move completed file into place"],
     // Android's fallback for an exception that carries no message
     ["Download failed"],
@@ -161,5 +179,74 @@ describe("classifyDownloadError — everything else", () => {
 
   test("an error with no text at all is still reported", () => {
     expect(classifyDownloadError("")).toEqual(reportedAs(""));
+  });
+});
+
+// A failed download only told the user it failed: "HTTP error: 500" was in the logs alone, and
+// the card went away three seconds later.
+describe("downloadFailureReason", () => {
+  // A server that cannot transcode (an encoder it lacks, a codec its GPU cannot write) answers
+  // the transcoded download with a 5xx; the original file downloads all the same.
+  it("says the server could not convert a transcoded download, and what to do", () => {
+    for (const error of [
+      "HTTP error: 500 Internal Server Error",
+      "HTTP error: 500",
+      "Server responded with HTTP 500",
+    ]) {
+      expect(downloadFailureReason(error, true)).toEqual({
+        kind: "conversion",
+      });
+    }
+  });
+
+  it("says the server refused the download, with its status", () => {
+    expect(downloadFailureReason("HTTP error: 500", false)).toEqual({
+      kind: "refused",
+      status: 500,
+    });
+    expect(downloadFailureReason("HTTP error: 403 Forbidden", true)).toEqual({
+      kind: "refused",
+      status: 403,
+    });
+  });
+
+  it("says the device ran out of space", () => {
+    expect(
+      downloadFailureReason("No space left on device (ENOSPC)", false),
+    ).toEqual({ kind: "no_space" });
+  });
+
+  it("says the connection was lost", () => {
+    expect(
+      downloadFailureReason(
+        "The Internet connection appears to be offline.",
+        false,
+      ),
+    ).toEqual({ kind: "connection" });
+  });
+
+  // A proxy answers 502 or 504 when the server behind it is down or silent: nothing was converted.
+  it("takes a gateway status for a lost connection, transcoded or not", () => {
+    for (const transcoded of [true, false]) {
+      expect(
+        downloadFailureReason("HTTP error: 502 Bad Gateway", transcoded),
+      ).toEqual({ kind: "connection" });
+    }
+  });
+
+  it("takes a web page sent as a success for a lost connection, transcoded or not", () => {
+    for (const [error] of webPages) {
+      for (const transcoded of [true, false]) {
+        expect(downloadFailureReason(error, transcoded)).toEqual({
+          kind: "connection",
+        });
+      }
+    }
+  });
+
+  it("falls back to a plain failure for an error it cannot read", () => {
+    expect(downloadFailureReason("NSURLErrorDomain -1", false)).toEqual({
+      kind: "other",
+    });
   });
 });

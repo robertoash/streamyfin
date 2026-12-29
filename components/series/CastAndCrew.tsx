@@ -1,17 +1,16 @@
-import type {
-  BaseItemDto,
-  BaseItemPerson,
-} from "@jellyfin/sdk/lib/generated-client/models";
+import type { BaseItemDto } from "@jellyfin/sdk/lib/generated-client/models";
 import { useSegments } from "expo-router";
 import { useAtom } from "jotai";
 import type React from "react";
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { ViewProps } from "react-native";
+import { CARD_LAYOUTS } from "@/components/cards/CardData";
 import { CardRow } from "@/components/cards/CardRow";
 import useRouter from "@/hooks/useAppRouter";
+import { useCastCrew } from "@/hooks/useCastCrew";
 import { apiAtom } from "@/providers/JellyfinProvider";
-import { getPrimaryImageUrl } from "@/utils/jellyfin/image/getPrimaryImageUrl";
+import { getItemImageUrl } from "@/utils/jellyfin/image/getItemImageUrl";
 
 interface Props extends ViewProps {
   item?: BaseItemDto | null;
@@ -25,38 +24,21 @@ export const CastAndCrew: React.FC<Props> = ({ item, loading, ...props }) => {
   const router = useRouter();
   const from = (segments as string[])[2];
 
-  const destinctPeople = useMemo(() => {
-    const people: Record<string, BaseItemPerson> = {};
-    item?.People?.forEach((person) => {
-      if (!person.Id) return;
-
-      const existingPerson = people[person.Id];
-      if (existingPerson) {
-        existingPerson.Role = `${existingPerson.Role}, ${person.Role}`;
-      } else {
-        people[person.Id] = person;
-      }
-    });
-    return Object.values(people);
-  }, [item?.People]);
+  const distinctPeople = useCastCrew(item?.People, { labelRoles: true });
 
   // People aren't BaseItemDto, so the cards are built here rather than by
   // CardRow's item mapping.
   const cards = useMemo(
     () =>
-      destinctPeople.flatMap((person) =>
-        person.Id
-          ? [
-              {
-                id: person.Id,
-                title: person.Name ?? "",
-                subtitle: person.Role ?? null,
-                imageUrl: getPrimaryImageUrl({ api, item: person }),
-              },
-            ]
-          : [],
-      ),
-    [api, destinctPeople],
+      distinctPeople.map((person) => ({
+        id: person.Id,
+        title: person.Name ?? "",
+        subtitle: person.Role ?? null,
+        imageUrl: getItemImageUrl(api, person, "primary", {
+          width: CARD_LAYOUTS.portrait.cardWidth,
+        }),
+      })),
+    [api, distinctPeople],
   );
 
   const openPerson = useCallback(

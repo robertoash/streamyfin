@@ -9,9 +9,6 @@ export type {
 export { default as BackgroundDownloader } from "./background-downloader";
 // ExoPlayer (Android TV)
 export { ExoPlayerView } from "./exoplayer-player";
-// Glass Poster (tvOS 26+)
-export type { GlassPosterViewProps } from "./glass-poster";
-export { GlassPosterView, isGlassEffectAvailable } from "./glass-poster";
 // Hero Carousel (iOS + Android home tab)
 export type {
   HeroCarouselFilterOption,
@@ -36,6 +33,9 @@ export type {
   NativePlayerProgressPayload,
   NativePlayerSegment,
   NativePlayerStateChangePayload,
+  NativePlayerSyncPlayAction,
+  NativePlayerSyncPlayCommand,
+  NativePlayerSyncPlayState,
   NativePlayerTrackMenuItem,
   NativePlayerTrackMenus,
   NativePlayerTrackSelectionRequest,
@@ -51,9 +51,12 @@ export type {
 } from "./mpv-player";
 export {
   addNativePlayerListener,
+  applyNativePlayerSyncPlayCommand,
+  cancelNativePlayerSyncPlayCommands,
   dismissNativePlayer,
   isNativePlayerModuleAvailable,
   isNativePlayerPresented,
+  isNativePlayerSyncPlayAvailable,
   loadNativePlayerStream,
   MpvPlayerView,
   nativePlayerGetAudioTracks,
@@ -66,15 +69,24 @@ export {
   updateNativePlayerEpisodeList,
   updateNativePlayerNextEpisode,
   updateNativePlayerSegments,
+  updateNativePlayerSyncPlay,
   updateNativePlayerTrackMenus,
 } from "./mpv-player";
+// Notification settings link (iOS)
+export {
+  addSettingsOpenListener,
+  takePendingSettingsOpen,
+} from "./notification-settings-link";
 // System volume (iOS, tvOS, Android, Android TV)
 export type { SystemVolumeChangeEvent } from "./system-volume";
 export {
   addSystemVolumeListener,
   getSystemVolume,
+  getSystemVolumeAsync,
+  hideSystemVolumeIndicator,
   isSystemVolumeAvailable,
   isSystemVolumeFixed,
+  setSystemVolume,
 } from "./system-volume";
 // Top Shelf cache (tvOS)
 export type {

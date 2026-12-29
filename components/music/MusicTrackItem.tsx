@@ -3,9 +3,10 @@ import type { BaseItemDto } from "@jellyfin/sdk/lib/generated-client/models";
 import { useAtom } from "jotai";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, TouchableOpacity, View } from "react-native";
-import { Image } from "@/components/common/ServerImage";
 import { Text } from "@/components/common/Text";
 import { AnimatedEqualizer } from "@/components/music/AnimatedEqualizer";
+import { ArtworkImage } from "@/components/music/ArtworkImage";
+import { Colors } from "@/constants/Colors";
 import { useHaptic } from "@/hooks/useHaptic";
 import { useNetworkStatus } from "@/hooks/useNetworkStatus";
 import {
@@ -17,13 +18,17 @@ import {
 } from "@/providers/AudioStorage";
 import { apiAtom } from "@/providers/JellyfinProvider";
 import { useMusicPlayer } from "@/providers/MusicPlayerProvider";
-import { getPrimaryImageUrl } from "@/utils/jellyfin/image/getPrimaryImageUrl";
+import { getItemImageUrl } from "@/utils/jellyfin/image/getItemImageUrl";
 import { formatDuration } from "@/utils/time";
+
+const ARTWORK_SIZE = 44;
 
 interface Props {
   track: BaseItemDto;
   index?: number;
   queue?: BaseItemDto[];
+  /** Plays the song in place of `queue`, for a list that is not all loaded. */
+  onPlay?: (track: BaseItemDto) => void;
   showArtwork?: boolean;
   onOptionsPress?: (track: BaseItemDto) => void;
 }
@@ -32,6 +37,7 @@ export const MusicTrackItem: React.FC<Props> = ({
   track,
   index: _index,
   queue,
+  onPlay,
   showArtwork = true,
   onOptionsPress,
 }) => {
@@ -41,13 +47,14 @@ export const MusicTrackItem: React.FC<Props> = ({
   const { isConnected, serverConnected } = useNetworkStatus();
   const haptic = useHaptic("light");
 
-  const imageUrl = useMemo(() => {
-    const albumId = track.AlbumId || track.ParentId;
-    if (albumId) {
-      return `${api?.basePath}/Items/${albumId}/Images/Primary?maxHeight=100&maxWidth=100`;
-    }
-    return getPrimaryImageUrl({ api, item: track });
-  }, [api, track]);
+  const imageUrl = useMemo(
+    () =>
+      getItemImageUrl(api, track, "album", {
+        width: ARTWORK_SIZE,
+        height: ARTWORK_SIZE,
+      }),
+    [api, track],
+  );
 
   const isCurrentTrack = currentTrack?.Id === track.Id;
   const isTrackLoading = loadingTrackId === track.Id;
@@ -111,8 +118,9 @@ export const MusicTrackItem: React.FC<Props> = ({
 
   const handlePress = useCallback(() => {
     if (isUnavailableOffline) return;
-    playTrack(track, queue);
-  }, [playTrack, track, queue, isUnavailableOffline]);
+    if (onPlay) onPlay(track);
+    else playTrack(track, queue);
+  }, [playTrack, onPlay, track, queue, isUnavailableOffline]);
 
   const handleLongPress = useCallback(() => {
     onOptionsPress?.(track);
@@ -129,15 +137,15 @@ export const MusicTrackItem: React.FC<Props> = ({
       onLongPress={handleLongPress}
       delayLongPress={300}
       disabled={isUnavailableOffline}
-      className={`flex-row items-center py-1.5 pl-4 pr-3 ${isCurrentTrack ? "bg-purple-900/20" : ""}`}
+      className={`flex-row items-center py-1.5 pl-4 pr-3 ${isCurrentTrack ? "bg-purple-600/10" : ""}`}
       style={isUnavailableOffline ? { opacity: 0.5 } : undefined}
     >
       {/* Album artwork */}
       {showArtwork && (
         <View
           style={{
-            width: 44,
-            height: 44,
+            width: ARTWORK_SIZE,
+            height: ARTWORK_SIZE,
             borderRadius: 4,
             overflow: "hidden",
             backgroundColor: "#1a1a1a",
@@ -145,7 +153,7 @@ export const MusicTrackItem: React.FC<Props> = ({
           }}
         >
           {imageUrl ? (
-            <Image
+            <ArtworkImage
               source={{ uri: imageUrl }}
               style={{ width: "100%", height: "100%" }}
               contentFit='cover'
@@ -195,7 +203,7 @@ export const MusicTrackItem: React.FC<Props> = ({
       {downloadStatus === "downloading" && (
         <ActivityIndicator
           size={14}
-          color='#9334E9'
+          color={Colors.primary}
           style={{ marginRight: 8 }}
         />
       )}

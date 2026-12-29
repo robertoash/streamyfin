@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native";
 import Animated, {
   Easing,
+  type SharedValue,
   useAnimatedStyle,
   useSharedValue,
   withTiming,
@@ -25,11 +26,15 @@ interface Props {
   willShowNextEpisode: boolean;
   showNextEpisode: boolean;
   autoAdvanceNextEpisode: boolean;
-  /** Media time left in the current item, in milliseconds. */
-  remainingTime: number;
+  /** Live playback position, in milliseconds — the countdown reads its own feed. */
+  progress: SharedValue<number>;
+  /** Media duration, in milliseconds. */
+  max: SharedValue<number>;
+  isSeeking: SharedValue<boolean>;
   isPlaying: boolean;
   /** Id of the item being played, to scope the countdown to it. */
   itemId?: string | null;
+  nextIsEpisode?: boolean;
   skipIntro: () => void;
   skipCredit: () => void;
   onNextEpisodeFinish: () => void;
@@ -88,9 +93,12 @@ export const SkipSegmentOverlay: FC<Props> = ({
   willShowNextEpisode,
   showNextEpisode,
   autoAdvanceNextEpisode,
-  remainingTime,
+  progress,
+  max,
+  isSeeking,
   isPlaying,
   itemId,
+  nextIsEpisode,
   skipIntro,
   skipCredit,
   onNextEpisodeFinish,
@@ -152,9 +160,12 @@ export const SkipSegmentOverlay: FC<Props> = ({
       <NextEpisodeCountDownButton
         show={showNextEpisode}
         autoAdvance={autoAdvanceNextEpisode}
-        remainingMs={remainingTime}
+        playbackProgress={progress}
+        max={max}
+        isSeeking={isSeeking}
         isPlaying={isPlaying}
         itemId={itemId}
+        nextIsEpisode={nextIsEpisode}
         onFinish={onNextEpisodeFinish}
         onPress={onNextEpisodePress}
       />

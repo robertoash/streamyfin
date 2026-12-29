@@ -5,16 +5,17 @@ import type {
 import { useNavigation } from "expo-router";
 import { useAtom } from "jotai";
 import React, { useEffect, useMemo, useState } from "react";
-import { useTranslation } from "react-i18next";
-import { Platform, useWindowDimensions, View } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Platform, View } from "react-native";
 import { type Bitrate } from "@/components/BitrateSelector";
+import { OutputButton } from "@/components/cast/OutputButton";
 import { HeaderButtonGroup } from "@/components/common/HeaderButton";
 import { ItemImage } from "@/components/common/ItemImage";
 import { Image } from "@/components/common/ServerImage";
-import { Text } from "@/components/common/Text";
 import { DownloadSingleItem } from "@/components/DownloadItem";
+import { ItemCollections } from "@/components/ItemCollections";
+import { ItemCredits } from "@/components/item/ItemCredits";
 import { ItemPeopleSections } from "@/components/item/ItemPeopleSections";
+import { UnplayableNotice } from "@/components/item/UnplayableNotice";
 import { MediaSourceButton } from "@/components/MediaSourceButton";
 import { OverviewText } from "@/components/OverviewText";
 import { ParallaxScrollView } from "@/components/ParallaxPage";
@@ -23,19 +24,26 @@ import { PlayedStatus } from "@/components/PlayedStatus";
 import { SimilarItems } from "@/components/SimilarItems";
 import { CurrentSeries } from "@/components/series/CurrentSeries";
 import { SeasonEpisodesCarousel } from "@/components/series/SeasonEpisodesCarousel";
+import { SyncPlayButton } from "@/components/syncplay/SyncPlayButton";
+import { SyncPlayQueueButton } from "@/components/syncplay/SyncPlayQueueButton";
 import { LOGO_HEIGHT } from "@/constants/Images";
+import { useCompleteItemHandoff } from "@/hooks/useCompleteItemHandoff";
 import useDefaultPlaySettings from "@/hooks/useDefaultPlaySettings";
+import { useHeaderHasButtons } from "@/hooks/useHeaderHasButtons";
 import { useImageColorsReturn } from "@/hooks/useImageColorsReturn";
 import { useOrientation } from "@/hooks/useOrientation";
+import { usePageDimensions } from "@/hooks/usePageDimensions";
+import { useSafeAreaInsets } from "@/hooks/useSafeAreaInsets";
+import { useVersionItemState } from "@/hooks/useVersionItem";
 import * as ScreenOrientation from "@/packages/expo-screen-orientation";
 import { useDownload } from "@/providers/DownloadProvider";
 import { apiAtom, userAtom } from "@/providers/JellyfinProvider";
 import { useOfflineMode } from "@/providers/OfflineModeProvider";
 import { useSettings } from "@/utils/atoms/settings";
-import { getLogoImageUrlById } from "@/utils/jellyfin/image/getLogoImageUrlById";
-import { toImagePixels } from "@/utils/jellyfin/image/imagePixels";
+import { getItemImageUrl } from "@/utils/jellyfin/image/getItemImageUrl";
 import {
   canPlayInRemoteSession,
+  hasNoSource,
   isPlayableItem,
 } from "@/utils/jellyfin/media/isPlayableItem";
 import { AddToFavorites } from "./AddToFavorites";
@@ -44,7 +52,6 @@ import { ItemHeader } from "./ItemHeader";
 import { ItemTechnicalDetails } from "./ItemTechnicalDetails";
 import { PlayInRemoteSessionButton } from "./PlayInRemoteSession";
 
-const Chromecast = !Platform.isTV ? require("./Chromecast") : null;
 const ItemContentTV = Platform.isTV
   ? require("./ItemContent.tv").ItemContentTV
   : null;
@@ -73,7 +80,6 @@ const ItemContentMobile: React.FC<ItemContentProps> = ({
   itemWithSources,
 }) => {
   const [api] = useAtom(apiAtom);
-  const { t } = useTranslation();
   const isOffline = useOfflineMode();
   const { getDownloadedItemById } = useDownload();
   // A download pins the tracks it was pulled with, and only the record knows
@@ -86,6 +92,8 @@ const ItemContentMobile: React.FC<ItemContentProps> = ({
   const { settings } = useSettings();
   const { orientation } = useOrientation();
   const navigation = useNavigation();
+  // A Live TV program has the Cast button alone.
+  const headerHasButtons = useHeaderHasButtons(item?.Type !== "Program");
   const insets = useSafeAreaInsets();
   const [user] = useAtom(userAtom);
 
@@ -93,7 +101,7 @@ const ItemContentMobile: React.FC<ItemContentProps> = ({
 
   const [loadingLogo, setLoadingLogo] = useState(true);
   const [headerHeight, setHeaderHeight] = useState(HEADER_HEIGHT);
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth } = usePageDimensions();
 
   // The header image is requested for the portrait header in either
   // orientation. The orientation settles a render after mount, so a request
@@ -106,6 +114,18 @@ const ItemContentMobile: React.FC<ItemContentProps> = ({
     SelectedOptions | undefined
   >(undefined);
 
+  // On Jellyfin 12 each version keeps its own resume point and played state.
+  // A downloaded item keeps the page as it was: Play can open the download,
+  // whose position is the item's, not the selected version's.
+  const isDownloaded = !!item?.Id && !!getDownloadedItemById(item.Id);
+  const { versionItem, isPending: isVersionPending } = useVersionItemState(
+    item,
+    itemWithSources?.MediaSources,
+    isDownloaded ? undefined : selectedOptions?.mediaSource?.Id,
+  );
+  const { handoffItem: playButtonItem, loadCompleteItem } =
+    useCompleteItemHandoff(item, itemWithSources, versionItem, isOffline);
+
   // Use itemWithSources for play settings since it has MediaSources data
   const {
     defaultAudioIndex,
@@ -115,7 +135,10 @@ const ItemContentMobile: React.FC<ItemContentProps> = ({
   } = useDefaultPlaySettings(itemWithSources ?? item, settings);
 
   const logoUrl = useMemo(
-    () => (item ? getLogoImageUrlById({ api, item }) : null),
+    () =>
+      getItemImageUrl(api, item, "logo", {
+        height: LOGO_HEIGHT,
+      }),
     [api, item],
   );
 
@@ -145,15 +168,23 @@ const ItemContentMobile: React.FC<ItemContentProps> = ({
   ]);
 
   useEffect(() => {
-    if (!Platform.isTV && itemWithSources) {
+    if (!headerHasButtons) {
+      navigation.setOptions({ headerRight: undefined });
+    } else if (!Platform.isTV && itemWithSources) {
       navigation.setOptions({
         headerRight: () =>
           item && (
             <HeaderButtonGroup>
-              <Chromecast.Chromecast />
+              <OutputButton offline={isOffline} />
+              {/* A group plays from the server: a downloaded copy has
+                  nothing to start one with. */}
+              {item.Type !== "Program" && !isOffline && (
+                <SyncPlayButton items={[item]} title={item.Name} />
+              )}
               {item.Type !== "Program" && (
                 <>
-                  {!Platform.isTV && (
+                  {/* Nothing to fetch for an item with no file. */}
+                  {!Platform.isTV && !hasNoSource(item) && (
                     <DownloadSingleItem item={itemWithSources} size='large' />
                   )}
                   {/* Sends the item's id to another session as a Play
@@ -166,7 +197,13 @@ const ItemContentMobile: React.FC<ItemContentProps> = ({
                       <PlayInRemoteSessionButton item={item} size='large' />
                     )}
 
-                  <PlayedStatus items={[item]} size='large' />
+                  {/* Until the selected version's own state is in, the
+                      toggle would mark the primary version instead. */}
+                  <PlayedStatus
+                    items={[versionItem ?? item]}
+                    size='large'
+                    pointerEvents={isVersionPending ? "none" : "auto"}
+                  />
                   <AddToFavorites item={item} />
                   {settings.streamyStatsServerUrl &&
                     !settings.hideWatchlistsTab && (
@@ -180,9 +217,13 @@ const ItemContentMobile: React.FC<ItemContentProps> = ({
     }
   }, [
     item,
+    versionItem,
+    isVersionPending,
     navigation,
     user,
     itemWithSources,
+    isOffline,
+    headerHasButtons,
     settings.hideRemoteSessionButton,
     settings.streamyStatsServerUrl,
     settings.hideWatchlistsTab,
@@ -213,12 +254,10 @@ const ItemContentMobile: React.FC<ItemContentProps> = ({
         headerImage={
           <View style={[{ flex: 1 }]}>
             <ItemImage
-              variant={
-                item.Type === "Movie" && logoUrl ? "Backdrop" : "Primary"
-              }
+              kind={item.Type === "Movie" && logoUrl ? "backdrop" : "primary"}
               item={item}
-              width={toImagePixels(windowWidth)}
-              height={toImagePixels(headerImageHeight)}
+              width={windowWidth}
+              height={headerImageHeight}
               style={{
                 width: "100%",
                 height: "100%",
@@ -256,10 +295,23 @@ const ItemContentMobile: React.FC<ItemContentProps> = ({
               <View className='flex flex-row px-0 mb-2 justify-between space-x-2'>
                 <PlayButton
                   selectedOptions={selectedOptions}
-                  item={item}
+                  item={playButtonItem ?? item}
+                  itemIsComplete={!!itemWithSources}
+                  loadCompleteItem={loadCompleteItem}
                   colors={itemColors}
+                  // The resume point shown is still the primary version's.
+                  disabled={isVersionPending}
                 />
                 <View className='w-1' />
+                <SyncPlayQueueButton
+                  items={[item]}
+                  color={itemColors.primary}
+                  iconColor={itemColors.text}
+                  // Its own gap to the next button, the one Play has: it is
+                  // only there in a group, so a spacer in the row would be
+                  // there always.
+                  trailingGap={12}
+                />
                 {!isOffline && (
                   <MediaSourceButton
                     selectedOptions={selectedOptions}
@@ -270,9 +322,7 @@ const ItemContentMobile: React.FC<ItemContentProps> = ({
                 )}
               </View>
             ) : (
-              <Text className='mb-2 text-neutral-400'>
-                {t("player.unsupported_item_type")}
-              </Text>
+              <UnplayableNotice item={item} className='mb-2' />
             )}
           </View>
           {item.Type === "Episode" && (
@@ -287,6 +337,8 @@ const ItemContentMobile: React.FC<ItemContentProps> = ({
 
           <OverviewText text={item.Overview} className='px-4 mb-4' />
 
+          <ItemCredits people={item.People} className='px-4 mb-4' />
+
           {item.Type !== "Program" && (
             <>
               {item.Type === "Episode" && !isOffline && (
@@ -295,7 +347,9 @@ const ItemContentMobile: React.FC<ItemContentProps> = ({
 
               <ItemPeopleSections item={item} />
 
-              {!isOffline && <SimilarItems itemId={item.Id} />}
+              {!isOffline && <ItemCollections itemId={item.Id} />}
+
+              {!isOffline && <SimilarItems item={item} />}
             </>
           )}
         </View>

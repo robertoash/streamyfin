@@ -3,11 +3,19 @@
 import "tsx/cjs";
 import { execFileSync } from "node:child_process";
 import type { ConfigContext, ExpoConfig } from "expo/config";
+import type { WithCastOptions } from "./plugins/withCast";
 
 // Streamyfin Fix installs beside the official app: its own name and
 // application id, everything else upstream's.
 const FORK_NAME = "Streamyfin Fix";
 const FORK_ANDROID_PACKAGE = "com.fredrikburmester.streamyfin.fix";
+
+const forkVersionCode = (version: string | undefined): number => {
+  const [major = 0, minor = 0, patch = 0] = (version ?? "")
+    .split(".")
+    .map((part) => Number.parseInt(part, 10) || 0);
+  return major * 10000 + minor * 100 + patch;
+};
 
 // Build metadata, injected into `extra.build` and read at runtime via
 // expo-constants (see utils/version.ts). Sources in priority order:
@@ -51,19 +59,34 @@ const buildMeta = {
   builtAt: new Date().toISOString(),
 };
 
+// Streamyfin's two Cast receivers, stable and beta. The app names them here
+// and nowhere else (a test holds the bench's default to the stable one): the
+// plugin writes them at prebuild and the native module picks one at launch.
+// A build follows defaultChannel until the user, or an administrator through
+// the plugin, picks a channel in the settings. The default is stable because
+// develop can reach the stores at any time, and the beta receiver is the less
+// reviewed one. Unlike the default Google receiver, ours authenticates
+// against the server and reports playback, so a cast shows up in the
+// dashboard and in the user's watch history.
+const CAST_RECEIVER: WithCastOptions = {
+  stableAppId: "49156D1F",
+  betaAppId: "9CB405C7",
+  defaultChannel: "stable",
+};
+
 export default ({ config }: ConfigContext): ExpoConfig => {
   if (process.env.EXPO_TV !== "1") {
     config.plugins?.push("expo-background-task");
 
-    config.plugins?.push([
-      "react-native-google-cast",
-      {
-        useDefaultExpandedMediaControls: true,
-        // The plugin's default "+" resolves cast-framework 23, whose mediarouter
-        // 1.9.0-beta01 needs compileSdk 37 and AGP 9.1: more than this release has.
-        androidPlayServicesCastFrameworkVersion: "22.3.1",
-      },
-    ]);
+    // The native module configures the Cast SDK itself; the plugin only
+    // writes what the module reads at launch.
+    config.plugins?.push(["./plugins/withCast.ts", CAST_RECEIVER]);
+
+    // The native player shows the video alone on an external display (a
+    // monitor, TV, dock or AR glasses) while the device keeps the controls.
+    // The role covers iOS 26 and earlier; iOS 27 builds register a scene
+    // accessory in the player instead.
+    config.plugins?.push("./plugins/withExternalDisplayScene.ts");
 
     config.plugins?.push([
       "expo-camera",
@@ -72,6 +95,13 @@ export default ({ config }: ConfigContext): ExpoConfig => {
           "Allow Streamyfin to access the camera to scan QR codes for TV login.",
       },
     ]);
+  } else {
+    config.plugins?.push("./plugins/withTVAutolinking.ts");
+
+    // Android 14+ TV omits OS starting windows, so expo-splash-screen's
+    // pre-draw gate freezes the launcher while Hermes boots. Paint a branded
+    // windowBackground immediately and hand off to TVLaunchCover in JS.
+    config.plugins?.push("./plugins/withAndroidTVLaunchBackground.ts");
   }
 
   // Sentry source-map/dSYM upload needs SENTRY_AUTH_TOKEN; without it the
@@ -87,9 +117,11 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   }
 
   // Only override googleServicesFile if env var is set
-  const androidConfig: { googleServicesFile?: string } = {};
   if (process.env.GOOGLE_SERVICES_JSON) {
-    androidConfig.googleServicesFile = process.env.GOOGLE_SERVICES_JSON;
+    config.android = {
+      ...config.android,
+      googleServicesFile: process.env.GOOGLE_SERVICES_JSON,
+    };
   }
 
   // scripts/fork-release-apk.sh passes, through upstream's GOOGLE_SERVICES_JSON,
@@ -98,6 +130,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   config.android = {
     ...config.android,
     package: FORK_ANDROID_PACKAGE,
+    // major*10000 + minor*100 + patch, so every release updates over the last
+    // (0.56.0 is 5600); the 0.55.2 build carried Expo's default 1.
+    versionCode: forkVersionCode(config.version),
     ...(process.env.GOOGLE_SERVICES_JSON
       ? { googleServicesFile: process.env.GOOGLE_SERVICES_JSON }
       : {}),
@@ -105,8 +140,15 @@ export default ({ config }: ConfigContext): ExpoConfig => {
 
   config.extra = { ...config.extra, build: buildMeta };
 
-  return {
-    ...(Object.keys(androidConfig).length > 0 && { android: androidConfig }),
-    ...config,
-  } as ExpoConfig;
+  // A repack (scripts/ci) passes the build number of the IPA it starts from:
+  // repack-app writes the config's, or "1", into the app and its extensions,
+  // and an EAS build's number would be lost.
+  if (process.env.REPACK_IOS_BUILD_NUMBER) {
+    config.ios = {
+      ...config.ios,
+      buildNumber: process.env.REPACK_IOS_BUILD_NUMBER,
+    };
+  }
+
+  return config as ExpoConfig;
 };

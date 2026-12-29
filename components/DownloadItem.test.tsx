@@ -1,17 +1,35 @@
 import type { BaseItemDto } from "@jellyfin/sdk/lib/generated-client/models";
-import { act, fireEvent, render, screen } from "@testing-library/react-native";
+import {
+  act,
+  fireEvent,
+  render as renderScreen,
+  screen,
+} from "@testing-library/react-native";
+import { getDefaultStore } from "jotai";
+import type { ReactElement } from "react";
 import { toast } from "sonner-native";
+import { userAtom } from "@/providers/JellyfinProvider";
+import { clearMmkv } from "@/test-utils/mmkv";
+import { QueryWrapper } from "@/test-utils/queryWrapper";
+import type { Settings } from "@/utils/atoms/settings";
+import { getDownloadDecision } from "@/utils/jellyfin/media/downloadDecision";
 import { getDownloadStreamUrl } from "@/utils/jellyfin/media/getStreamUrl";
 import { logAndCaptureError, writeToLog } from "@/utils/log";
+import { rememberSeriesTrack } from "@/utils/seriesTrackMemory";
 import { DownloadItems, DownloadSingleItem } from "./DownloadItem";
 import type { OptionGroup } from "./PlatformDropdown";
 
 const mockStartBackgroundDownload = jest.fn();
 let mockDownloadedItems: { item: BaseItemDto }[] = [];
+let mockSettings: Partial<Settings> | null = null;
+let mockProcesses: { item: BaseItemDto; progress: number }[] = [];
+let mockIconMounts: Record<string, number> = {};
+// The icons on screen now, by name: a remount and a vanished icon both show.
+let mockIconsShown: Record<string, number> = {};
 
 jest.mock("@/providers/DownloadProvider", () => ({
   useDownload: () => ({
-    processes: [],
+    processes: mockProcesses,
     downloadedItems: mockDownloadedItems,
     startBackgroundDownload: mockStartBackgroundDownload,
   }),
@@ -26,49 +44,76 @@ jest.mock("@/providers/JellyfinProvider", () => {
     }),
   };
 });
-jest.mock(
-  "react-native-mmkv",
-  () => jest.requireActual("@/test-utils/mmkv").mmkvModule,
-);
 jest.mock("@/utils/atoms/settings", () => ({
-  useSettings: () => ({ settings: null }),
+  useSettings: () => ({ settings: mockSettings }),
 }));
 jest.mock("@/utils/jellyfin/media/getStreamUrl", () => ({
   getDownloadStreamUrl: jest.fn(),
 }));
-jest.mock("@/utils/log", () => ({
-  logAndCaptureError: jest.fn(),
-  writeToLog: jest.fn(),
-}));
-jest.mock("@/hooks/useAppRouter", () => ({
-  __esModule: true,
-  default: () => ({ push: jest.fn() }),
-}));
-jest.mock("@/hooks/useHaptic", () => ({ useHaptic: () => () => {} }));
-jest.mock("i18next", () => ({ t: (key: string) => key }));
-jest.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}));
-jest.mock("sonner-native", () => ({ toast: { error: jest.fn() } }));
-// The sheet is always open here: what is under test is what confirming it
-// does, not how it is presented.
-jest.mock("@gorhom/bottom-sheet", () => {
-  const { forwardRef, useImperativeHandle } = jest.requireActual("react");
+jest.mock("@/utils/jellyfin/media/downloadDecision");
+// The header button, as something a spec can press to open the sheet.
+jest.mock("./RoundButton", () => {
+  const { Text, View } = jest.requireActual("react-native");
   return {
-    BottomSheetModal: forwardRef(
-      (
-        { children }: { children: React.ReactNode },
-        ref: React.Ref<unknown>,
-      ) => {
-        useImperativeHandle(ref, () => ({ present() {}, dismiss() {} }));
-        return children;
-      },
+    RoundButton: ({
+      onPress,
+      children,
+    }: {
+      onPress: () => void;
+      children?: React.ReactNode;
+    }) => (
+      <View>
+        <Text onPress={onPress}>open-download-sheet</Text>
+        {children}
+      </View>
     ),
-    BottomSheetView: ({ children }: { children: React.ReactNode }) => children,
-    BottomSheetBackdrop: () => null,
   };
 });
-jest.mock("@/components/common/HeaderIcon", () => ({ HeaderIcon: () => null }));
+// The library's modal never reports being dismissed; keep its props so a spec
+// can close it the way a swipe or the backdrop does.
+let mockSheetProps: { onDismiss?: () => void } = {};
+// Every sheet on screen, in mounting order, for specs that open more than one.
+let mockSheetPropsByMount: { onDismiss?: () => void }[] = [];
+jest.mock("@gorhom/bottom-sheet", () => {
+  const actual = jest.requireActual("@/test-utils/bottomSheetModule");
+  const { forwardRef, createElement, useState } = jest.requireActual("react");
+  return {
+    ...actual,
+    BottomSheetModal: forwardRef(
+      (props: { onDismiss?: () => void }, ref: unknown) => {
+        const [mount] = useState(() => mockSheetPropsByMount.length);
+        mockSheetPropsByMount[mount] = props;
+        mockSheetProps = props;
+        return createElement(actual.BottomSheetModal, { ...props, ref });
+      },
+    ),
+  };
+});
+// The episode list scrolls through gesture handler's ScrollView, which needs a
+// root view; a plain one stands in for it.
+jest.mock("react-native-gesture-handler", () => ({
+  ...jest.requireActual("@/test-utils/gestureHandler").gestureHandlerModule,
+  ScrollView: jest.requireActual("react-native").ScrollView,
+}));
+jest.mock("@/components/common/HeaderIcon", () => ({
+  HeaderIcon: ({ name }: { name: string }) => {
+    const { useEffect } = jest.requireActual("react");
+    useEffect(() => {
+      mockIconMounts[name] = (mockIconMounts[name] ?? 0) + 1;
+      mockIconsShown[name] = (mockIconsShown[name] ?? 0) + 1;
+      return () => {
+        mockIconsShown[name] -= 1;
+      };
+    }, []);
+    return null;
+  },
+}));
+// The real module needs the native worklets runtime. The double lets the ring
+// render for real, with its animation landing at once.
+jest.mock("react-native-reanimated", () => ({
+  ...jest.requireActual("@/test-utils/reanimated").reanimatedModule,
+  __esModule: true,
+}));
 // Lists the options instead of a menu to open, so a spec can see what a
 // selector offers and pick from it.
 jest.mock("./PlatformDropdown", () => {
@@ -89,6 +134,15 @@ jest.mock("./PlatformDropdown", () => {
 });
 
 const MEDIA_SOURCE = { Id: "source-1", MediaStreams: [] };
+
+/** The sheet asks React Query whether each download will be transcoded. */
+const render = (ui: ReactElement) =>
+  renderScreen(ui, { wrapper: QueryWrapper });
+
+/** Opens the sheet the way the header button does. */
+const openSheet = async () => {
+  await fireEvent.press(screen.getByText("open-download-sheet"));
+};
 
 // Chapters are present so the download does not go and fetch the item again.
 const MOVIE: BaseItemDto = {
@@ -124,6 +178,24 @@ const episode = (number: number): BaseItemDto => ({
   ],
 });
 
+type HostView = NonNullable<ReturnType<typeof screen.toJSON>>;
+
+/** The native views of a type in what is on screen, in drawing order. */
+const hostViews = (type: string) => {
+  const found: HostView[] = [];
+  const visit = (node: HostView | string | null) => {
+    if (!node || typeof node === "string") return;
+    if (node.type === type) found.push(node);
+    node.children?.forEach(visit);
+  };
+  visit(screen.toJSON());
+  return found;
+};
+
+/** Every text a native view holds, in drawing order. */
+const textIn = (node: HostView | string): string[] =>
+  typeof node === "string" ? [node] : (node.children ?? []).flatMap(textIn);
+
 const renderSeasonDownload = (items: BaseItemDto[]) =>
   render(
     <DownloadItems
@@ -147,7 +219,14 @@ beforeEach(() => {
   // Clearing keeps a stubbed answer, and it must not outlive its test.
   // Resetting every mock instead would also wipe the ones jest-expo sets up.
   jest.mocked(getDownloadStreamUrl).mockReset();
+  jest.mocked(getDownloadDecision).mockReset();
+  jest.mocked(getDownloadDecision).mockResolvedValue({ kind: "direct" });
   mockDownloadedItems = [];
+  mockSettings = null;
+  mockProcesses = [];
+  mockIconMounts = {};
+  mockIconsShown = {};
+  mockSheetPropsByMount = [];
 });
 
 afterEach(() => {
@@ -155,6 +234,26 @@ afterEach(() => {
 });
 
 describe("DownloadSingleItem", () => {
+  test.each([
+    ["downloads", false],
+    ["downloaded", true],
+  ])(
+    "keeps the %s icon mounted when another episode finishes",
+    async (name, isDownloaded) => {
+      const item = episode(1);
+      mockDownloadedItems = isDownloaded ? [{ item }] : [];
+      const view = await render(<DownloadSingleItem item={item} />);
+      const mountsBeforeDownload = mockIconMounts[name] ?? 0;
+      expect(mockIconsShown[name]).toBe(1);
+
+      mockDownloadedItems = [...mockDownloadedItems, { item: episode(2) }];
+      await view.rerender(<DownloadSingleItem item={item} />);
+
+      expect(mockIconsShown[name]).toBe(1);
+      expect(mockIconMounts[name]).toBe(mountsBeforeDownload);
+    },
+  );
+
   // Sentry REACT-NATIVE-FX: the item page shows the download button for an
   // item the server lists no media source for. Confirming the sheet threw "No
   // api or user or item" where nobody caught it, so the user saw nothing
@@ -200,6 +299,671 @@ describe("DownloadSingleItem", () => {
     );
     expect(mockStartBackgroundDownload).toHaveBeenCalledTimes(1);
   });
+
+  // The sheet asked for the bitrates lowest first, to be read bottom up in an
+  // iOS menu that reversed them. Menus keep their order now, so Max came last.
+  test("lists the bitrates from Max down", async () => {
+    await render(<DownloadSingleItem item={MOVIE} />);
+
+    const bitrates = screen
+      .getAllByText(/^(Max|\d+ [MK]b\/s)$/)
+      .map((option) => option.props.children);
+    expect(bitrates).toEqual([
+      "Max",
+      "8 Mb/s",
+      "4 Mb/s",
+      "2 Mb/s",
+      "1 Mb/s",
+      "500 Kb/s",
+      "250 Kb/s",
+    ]);
+  });
+
+  test("draws the ring of a download in progress filled to its progress", async () => {
+    mockProcesses = [{ item: MOVIE, progress: 40 }];
+    await render(<DownloadSingleItem item={MOVIE} />);
+
+    const [track, ring] = hostViews("RNSVGCircle");
+    const circumference = 2 * Math.PI * Number(ring.props.r);
+    expect(ring.props.strokeDashoffset).toBeCloseTo(circumference * 0.6);
+    expect(track.props.strokeDashoffset).toBeUndefined();
+    // Turned a quarter back, so the ring starts filling from the top.
+    expect(hostViews("RNSVGSvgView")[0].props.transform).toEqual([
+      { rotate: "-90deg" },
+    ]);
+  });
+});
+
+describe("DownloadSingleItem, picking a version", () => {
+  // Stream indexes are numbered per version, so B's tracks are not A's.
+  const versions: BaseItemDto = {
+    ...MOVIE,
+    MediaSources: [
+      {
+        Id: "source-a",
+        Name: "Version A",
+        DefaultAudioStreamIndex: 1,
+        DefaultSubtitleStreamIndex: 2,
+        MediaStreams: [],
+      },
+      {
+        Id: "source-b",
+        Name: "Version B",
+        DefaultAudioStreamIndex: 3,
+        DefaultSubtitleStreamIndex: 4,
+        MediaStreams: [],
+      },
+    ],
+  };
+
+  beforeEach(() => {
+    jest.mocked(getDownloadStreamUrl).mockResolvedValue({
+      url: "http://server/download",
+      sessionId: null,
+      mediaSource: versions.MediaSources?.[1],
+    });
+  });
+
+  // Switching the version kept the tracks of the first one, so the download
+  // asked for, and the offline player then restored, indexes from version A.
+  test("downloads the tracks of the version picked, not of the first one", async () => {
+    await render(<DownloadSingleItem item={versions} />);
+
+    await fireEvent.press(screen.getByText("Version B"));
+    await confirmDownload();
+
+    expect(getDownloadStreamUrl).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mediaSourceId: "source-b",
+        audioStreamIndex: 3,
+        subtitleStreamIndex: 4,
+      }),
+    );
+    expect(mockStartBackgroundDownload).toHaveBeenCalledWith(
+      "http://server/download",
+      expect.objectContaining({ Id: "movie-1" }),
+      expect.anything(),
+      expect.anything(),
+      3,
+      4,
+    );
+  });
+
+  test("keeps the language picked on the first version", async () => {
+    mockSettings = { rememberAudioSelections: true };
+    const audio = (index: number, language: string, title: string) => ({
+      Type: "Audio" as const,
+      Index: index,
+      Language: language,
+      DisplayTitle: title,
+    });
+    // As the server numbers them, Index is the position in the list. B has a
+    // subtitle first, so its French track is 3 where A's is 2, and A's 2 is
+    // B's English.
+    await render(
+      <DownloadSingleItem
+        item={{
+          ...MOVIE,
+          MediaSources: [
+            {
+              Id: "source-a",
+              Name: "Version A",
+              DefaultAudioStreamIndex: 1,
+              MediaStreams: [
+                { Type: "Video", Index: 0 },
+                audio(1, "eng", "English A"),
+                audio(2, "fre", "French A"),
+              ],
+            },
+            {
+              Id: "source-b",
+              Name: "Version B",
+              DefaultAudioStreamIndex: 2,
+              MediaStreams: [
+                { Type: "Video", Index: 0 },
+                { Type: "Subtitle", Index: 1 },
+                audio(2, "eng", "English B"),
+                audio(3, "fre", "French B"),
+              ],
+            },
+          ],
+        }}
+      />,
+    );
+
+    await fireEvent.press(screen.getByText("French A"));
+    await fireEvent.press(screen.getByText("Version B"));
+    await confirmDownload();
+
+    expect(getDownloadStreamUrl).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mediaSourceId: "source-b",
+        audioStreamIndex: 3,
+      }),
+    );
+  });
+
+  // A's default "off" was carried over as if the user had turned subtitles
+  // off, so B's own default subtitle was dropped.
+  test("keeps the default subtitle of the version picked when none was picked", async () => {
+    mockSettings = { rememberSubtitleSelections: true };
+    const subtitle = (index: number) => ({
+      Type: "Subtitle" as const,
+      Index: index,
+      Language: "eng",
+      DisplayTitle: `English ${index}`,
+    });
+    await render(
+      <DownloadSingleItem
+        item={{
+          ...MOVIE,
+          MediaSources: [
+            {
+              Id: "source-a",
+              Name: "Version A",
+              DefaultSubtitleStreamIndex: -1,
+              MediaStreams: [{ Type: "Video", Index: 0 }, subtitle(1)],
+            },
+            {
+              Id: "source-b",
+              Name: "Version B",
+              DefaultSubtitleStreamIndex: 4,
+              MediaStreams: [{ Type: "Video", Index: 0 }, subtitle(4)],
+            },
+          ],
+        }}
+      />,
+    );
+
+    await fireEvent.press(screen.getByText("Version B"));
+    await confirmDownload();
+
+    expect(getDownloadStreamUrl).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mediaSourceId: "source-b",
+        subtitleStreamIndex: 4,
+      }),
+    );
+  });
+
+  describe("with a subtitle picked on the first version", () => {
+    const subtitle = (index: number, language: string, title: string) => ({
+      Type: "Subtitle" as const,
+      Index: index,
+      Language: language,
+      DisplayTitle: title,
+    });
+    // B numbers its subtitles from 3 and defaults to English.
+    const subtitledVersions: BaseItemDto = {
+      ...MOVIE,
+      MediaSources: [
+        {
+          Id: "source-a",
+          Name: "Version A",
+          DefaultSubtitleStreamIndex: 1,
+          MediaStreams: [
+            { Type: "Video", Index: 0 },
+            subtitle(1, "eng", "English A"),
+            subtitle(2, "fre", "French A"),
+          ],
+        },
+        {
+          Id: "source-b",
+          Name: "Version B",
+          DefaultSubtitleStreamIndex: 3,
+          MediaStreams: [
+            { Type: "Video", Index: 0 },
+            subtitle(3, "eng", "English B"),
+            subtitle(4, "fre", "French B"),
+          ],
+        },
+      ],
+    };
+
+    beforeEach(() => {
+      mockSettings = { rememberSubtitleSelections: true };
+    });
+
+    test("keeps that subtitle's language", async () => {
+      await render(<DownloadSingleItem item={subtitledVersions} />);
+
+      await fireEvent.press(screen.getByText("French A"));
+      await fireEvent.press(screen.getByText("Version B"));
+      await confirmDownload();
+
+      expect(getDownloadStreamUrl).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mediaSourceId: "source-b",
+          subtitleStreamIndex: 4,
+        }),
+      );
+    });
+
+    test("keeps subtitles off when they were turned off", async () => {
+      await render(<DownloadSingleItem item={subtitledVersions} />);
+
+      await fireEvent.press(screen.getByText("item_card.none"));
+      await fireEvent.press(screen.getByText("Version B"));
+      await confirmDownload();
+
+      expect(getDownloadStreamUrl).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mediaSourceId: "source-b",
+          subtitleStreamIndex: -1,
+        }),
+      );
+    });
+
+    // The remember settings carry a track to the next item. Another version
+    // of the same one is not that, so the pick follows it either way.
+    test("keeps the pick when remembering subtitles is off", async () => {
+      mockSettings = {};
+      await render(<DownloadSingleItem item={subtitledVersions} />);
+
+      await fireEvent.press(screen.getByText("item_card.none"));
+      await fireEvent.press(screen.getByText("Version B"));
+      await confirmDownload();
+
+      expect(getDownloadStreamUrl).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mediaSourceId: "source-b",
+          subtitleStreamIndex: -1,
+        }),
+      );
+    });
+
+    // The version menu calls back for the row already selected too.
+    test("keeps the pick when the same version is picked again", async () => {
+      mockSettings = {};
+      await render(<DownloadSingleItem item={subtitledVersions} />);
+
+      await fireEvent.press(screen.getByText("French A"));
+      await fireEvent.press(screen.getByText("Version A"));
+      await confirmDownload();
+
+      expect(getDownloadStreamUrl).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mediaSourceId: "source-a",
+          subtitleStreamIndex: 2,
+        }),
+      );
+    });
+
+    // B has no French and falls back to its own default; that default is not
+    // the user's pick, which is still French back on A.
+    test("keeps the pick through a version that does not have it", async () => {
+      await render(
+        <DownloadSingleItem
+          item={{
+            ...subtitledVersions,
+            MediaSources: [
+              subtitledVersions.MediaSources?.[0] ?? {},
+              {
+                Id: "source-b",
+                Name: "Version B",
+                DefaultSubtitleStreamIndex: -1,
+                MediaStreams: [
+                  { Type: "Video", Index: 0 },
+                  subtitle(3, "eng", "English B"),
+                ],
+              },
+            ],
+          }}
+        />,
+      );
+
+      await fireEvent.press(screen.getByText("French A"));
+      await fireEvent.press(screen.getByText("Version B"));
+      await fireEvent.press(screen.getByText("Version A"));
+      await confirmDownload();
+
+      expect(getDownloadStreamUrl).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mediaSourceId: "source-a",
+          subtitleStreamIndex: 2,
+        }),
+      );
+    });
+  });
+
+  describe("with an audio track picked on the first version", () => {
+    const audio = (
+      index: number,
+      language: string,
+      title: string,
+      codec = "aac",
+    ) => ({
+      Type: "Audio" as const,
+      Index: index,
+      Language: language,
+      DisplayTitle: title,
+      Codec: codec,
+    });
+    const versionA = {
+      Id: "source-a",
+      Name: "Version A",
+      DefaultAudioStreamIndex: 1,
+      MediaStreams: [
+        { Type: "Video" as const, Index: 0 },
+        audio(1, "eng", "English A"),
+        audio(2, "fre", "French A"),
+      ],
+    };
+    const withVersionB = (
+      streams: ReturnType<typeof audio>[],
+      defaultIndex: number,
+    ): BaseItemDto => ({
+      ...MOVIE,
+      MediaSources: [
+        versionA,
+        {
+          Id: "source-b",
+          Name: "Version B",
+          DefaultAudioStreamIndex: defaultIndex,
+          MediaStreams: [{ Type: "Video", Index: 0 }, ...streams],
+        },
+      ],
+    });
+
+    test("keeps the pick when remembering audio is off", async () => {
+      mockSettings = {};
+      await render(
+        <DownloadSingleItem
+          item={withVersionB(
+            [audio(1, "eng", "English B"), audio(2, "fre", "French B")],
+            1,
+          )}
+        />,
+      );
+
+      await fireEvent.press(screen.getByText("French A"));
+      await fireEvent.press(screen.getByText("Version B"));
+      await confirmDownload();
+
+      expect(getDownloadStreamUrl).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mediaSourceId: "source-b",
+          audioStreamIndex: 2,
+        }),
+      );
+    });
+
+    test("keeps the pick through a version that does not have it", async () => {
+      mockSettings = { rememberAudioSelections: true };
+      await render(
+        <DownloadSingleItem
+          item={withVersionB(
+            [audio(1, "eng", "English B"), audio(2, "ger", "German B")],
+            1,
+          )}
+        />,
+      );
+
+      await fireEvent.press(screen.getByText("French A"));
+      await fireEvent.press(screen.getByText("Version B"));
+      await fireEvent.press(screen.getByText("Version A"));
+      await confirmDownload();
+
+      expect(getDownloadStreamUrl).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mediaSourceId: "source-a",
+          audioStreamIndex: 2,
+        }),
+      );
+    });
+
+    // A remux of the same film: other codec, other title, French first.
+    test("keeps the pick's language on a version encoded differently", async () => {
+      mockSettings = { rememberAudioSelections: true };
+      await render(
+        <DownloadSingleItem
+          item={withVersionB(
+            [
+              audio(1, "fre", "French B", "truehd"),
+              audio(2, "eng", "English B", "truehd"),
+            ],
+            2,
+          )}
+        />,
+      );
+
+      await fireEvent.press(screen.getByText("French A"));
+      await fireEvent.press(screen.getByText("Version B"));
+      await confirmDownload();
+
+      expect(getDownloadStreamUrl).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mediaSourceId: "source-b",
+          audioStreamIndex: 1,
+        }),
+      );
+    });
+  });
+});
+
+describe("DownloadSingleItem, picks made on two versions", () => {
+  const track = (
+    type: "Audio" | "Subtitle",
+    index: number,
+    language: string,
+    title: string,
+  ) => ({
+    Type: type,
+    Index: index,
+    Language: language,
+    DisplayTitle: title,
+    Codec: type === "Audio" ? "aac" : "subrip",
+  });
+  // B has a third audio track, so its subtitles are numbered one higher.
+  const twoVersions: BaseItemDto = {
+    ...MOVIE,
+    MediaSources: [
+      {
+        Id: "source-a",
+        Name: "Version A",
+        DefaultAudioStreamIndex: 1,
+        DefaultSubtitleStreamIndex: -1,
+        MediaStreams: [
+          { Type: "Video", Index: 0 },
+          track("Audio", 1, "eng", "English audio A"),
+          track("Audio", 2, "fre", "French audio A"),
+          track("Subtitle", 3, "eng", "English subtitles A"),
+          track("Subtitle", 4, "fre", "French subtitles A"),
+        ],
+      },
+      {
+        Id: "source-b",
+        Name: "Version B",
+        DefaultAudioStreamIndex: 1,
+        DefaultSubtitleStreamIndex: -1,
+        MediaStreams: [
+          { Type: "Video", Index: 0 },
+          track("Audio", 1, "eng", "English audio B"),
+          track("Audio", 2, "fre", "French audio B"),
+          track("Audio", 3, "ger", "German audio B"),
+          track("Subtitle", 4, "eng", "English subtitles B"),
+          track("Subtitle", 5, "fre", "French subtitles B"),
+        ],
+      },
+    ],
+  };
+
+  beforeEach(() => {
+    mockSettings = {};
+    jest.mocked(getDownloadStreamUrl).mockResolvedValue({
+      url: "http://server/download",
+      sessionId: null,
+      mediaSource: twoVersions.MediaSources?.[0],
+    });
+  });
+
+  // With remembering off, a series' remembered subtitle stays out of it: no
+  // track was picked, so the version keeps its own default.
+  test("leaves the series memory out when remembering is off", async () => {
+    clearMmkv();
+    rememberSeriesTrack("series-1", { subtitleLang: "fre" });
+    const episode: BaseItemDto = {
+      ...twoVersions,
+      Type: "Episode",
+      SeriesId: "series-1",
+    };
+    await render(<DownloadSingleItem item={episode} />);
+
+    await fireEvent.press(screen.getByText("Version B"));
+    await confirmDownload();
+
+    expect(getDownloadStreamUrl).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mediaSourceId: "source-b",
+        subtitleStreamIndex: -1,
+      }),
+    );
+    clearMmkv();
+  });
+
+  // Smart turns subtitles on for audio in another language than the one the
+  // subtitles are wanted in. French audio picked on A, German subtitles picked
+  // on B: C has no German, and Smart must read the French it carried.
+  test("applies the subtitle mode to the audio picked on another version", async () => {
+    mockSettings = {
+      subtitleMode: "Smart" as never,
+      defaultSubtitleLanguage: { ThreeLetterISOLanguageName: "eng" } as never,
+    };
+    const third: BaseItemDto = {
+      ...twoVersions,
+      MediaSources: [
+        ...(twoVersions.MediaSources ?? []),
+        {
+          Id: "source-c",
+          Name: "Version C",
+          DefaultAudioStreamIndex: 1,
+          DefaultSubtitleStreamIndex: -1,
+          MediaStreams: [
+            { Type: "Video", Index: 0 },
+            track("Audio", 1, "eng", "English audio C"),
+            track("Audio", 2, "fre", "French audio C"),
+            track("Subtitle", 3, "eng", "English subtitles C"),
+          ],
+        },
+      ],
+    };
+    third.MediaSources?.[1]?.MediaStreams?.push(
+      track("Subtitle", 6, "ger", "German subtitles B"),
+    );
+    await render(<DownloadSingleItem item={third} />);
+
+    await fireEvent.press(screen.getByText("French audio A"));
+    await fireEvent.press(screen.getByText("Version B"));
+    await fireEvent.press(screen.getByText("German subtitles B"));
+    await fireEvent.press(screen.getByText("Version C"));
+    await confirmDownload();
+
+    expect(getDownloadStreamUrl).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mediaSourceId: "source-c",
+        audioStreamIndex: 2,
+        subtitleStreamIndex: 3,
+      }),
+    );
+  });
+
+  // Each pick is matched from the version it was made on: B's subtitle 5 read
+  // on A, where no stream has that Index, would lose it.
+  test("matches each pick from its own version", async () => {
+    await render(<DownloadSingleItem item={twoVersions} />);
+
+    await fireEvent.press(screen.getByText("French audio A"));
+    await fireEvent.press(screen.getByText("Version B"));
+    await fireEvent.press(screen.getByText("French subtitles B"));
+    await fireEvent.press(screen.getByText("Version A"));
+    await confirmDownload();
+
+    expect(getDownloadStreamUrl).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mediaSourceId: "source-a",
+        audioStreamIndex: 2,
+        subtitleStreamIndex: 4,
+      }),
+    );
+  });
+});
+
+describe("the quality of a download", () => {
+  beforeEach(() => {
+    jest.mocked(getDownloadStreamUrl).mockResolvedValue({
+      url: "http://server/download",
+      sessionId: null,
+      mediaSource: MEDIA_SOURCE,
+    });
+  });
+
+  // A file has no connection to adapt to: Auto downloads as Max does.
+  test("is Max, with no cap, when the default quality is Auto", async () => {
+    mockSettings = { defaultBitrate: { key: "Auto", value: undefined } };
+    await render(<DownloadSingleItem item={MOVIE} />);
+
+    await confirmDownload();
+
+    expect(getDownloadStreamUrl).toHaveBeenCalledWith(
+      expect.objectContaining({ maxStreamingBitrate: undefined }),
+    );
+    expect(mockStartBackgroundDownload).toHaveBeenCalledWith(
+      "http://server/download",
+      expect.objectContaining({ Id: "movie-1" }),
+      MEDIA_SOURCE,
+      { key: "Max", value: undefined },
+      undefined,
+      -1,
+    );
+  });
+
+  test("is not offered as Auto", async () => {
+    mockSettings = { defaultBitrate: { key: "Auto", value: undefined } };
+    await render(<DownloadSingleItem item={MOVIE} />);
+
+    // The sheet lists its qualities as it renders, as the test above reads them: Auto is none of them.
+    const qualities = screen
+      .getAllByText(/^(Auto|item_card\.quality_auto|Max|\d+ [MK]b\/s)$/)
+      .map((option) => option.props.children);
+    expect(qualities).toContain("Max");
+    expect(qualities).not.toContain("Auto");
+    expect(qualities).not.toContain("item_card.quality_auto");
+  });
+
+  test("keeps a fixed default quality", async () => {
+    mockSettings = { defaultBitrate: { key: "4 Mb/s", value: 4_000_000 } };
+    await render(<DownloadSingleItem item={MOVIE} />);
+
+    await confirmDownload();
+
+    expect(getDownloadStreamUrl).toHaveBeenCalledWith(
+      expect.objectContaining({ maxStreamingBitrate: 4_000_000 }),
+    );
+  });
+});
+
+// Only playback forces the original file: a download at Max is asked for as before.
+test("never transcoding at Max changes nothing to a download", async () => {
+  const asked = async (neverTranscodeAtMax: boolean) => {
+    jest.mocked(getDownloadStreamUrl).mockClear();
+    mockSettings = {
+      defaultBitrate: { key: "Max", value: undefined },
+      neverTranscodeAtMax,
+    };
+    await render(<DownloadSingleItem item={MOVIE} />);
+    await confirmDownload();
+    await screen.unmount();
+    return jest.mocked(getDownloadStreamUrl).mock.calls;
+  };
+  jest.mocked(getDownloadStreamUrl).mockResolvedValue({
+    url: "http://server/download",
+    sessionId: null,
+    mediaSource: MEDIA_SOURCE,
+  });
+
+  const before = await asked(false);
+  expect(before).toHaveLength(1);
+  expect(await asked(true)).toEqual(before);
 });
 
 describe("DownloadItems, sending one episode of a season", () => {
@@ -292,7 +1056,7 @@ describe("DownloadItems, sending one episode of a season", () => {
   // source or tracks then, and each episode resolves its own. Pinned so a
   // later change to which item the sheet follows does not pull this case in.
   test("downloads the one left by the unwatched only switch with its own media source", async () => {
-    const watched = { ...episode(1), UserData: { Played: true } };
+    const watched = { ...episode(1), UserData: { Key: "", Played: true } };
     await renderSeasonDownload([watched, episode(2)]);
 
     await fireEvent(screen.getByRole("switch"), "valueChange", true);
@@ -307,5 +1071,227 @@ describe("DownloadItems, sending one episode of a season", () => {
         subtitleStreamIndex: 12,
       }),
     );
+  });
+});
+
+/**
+ * A check the server never answers, settled by its abort as the real request
+ * is. One that ignored it would hold a slot of the app-wide limiter for the
+ * rest of the file, and a later spec's check would never start.
+ */
+const pendingUntilAborted = (signal?: AbortSignal) =>
+  new Promise<never>((_resolve, reject) => {
+    signal?.addEventListener("abort", () => reject(signal.reason), {
+      once: true,
+    });
+  });
+
+// On a phone held sideways the sheet is capped at the screen's height, so a
+// movie with subtitles or a season's opened list pushed Download below it, and
+// nothing in the sheet scrolled to bring it back.
+test.each([
+  ["a movie", [MOVIE]],
+  ["a season", [episode(1), episode(2)]],
+])("lets the sheet of %s scroll down to Download", async (_name, items) => {
+  await renderSeasonDownload(items);
+
+  const [sheet] = hostViews("RCTScrollView");
+
+  expect(sheet && textIn(sheet)).toContain(
+    "item_card.download.download_button",
+  );
+});
+
+describe("direct or transcode", () => {
+  // Download is refused for this account, so there is nothing to preview.
+  test("asks nothing for an account that may not download", async () => {
+    const store = getDefaultStore();
+    const allowed = store.get(userAtom);
+    store.set(userAtom, {
+      Id: "user-1",
+      Policy: { EnableContentDownloading: false },
+    } as typeof allowed);
+    try {
+      await render(<DownloadSingleItem item={MOVIE} />);
+
+      await openSheet();
+
+      expect(getDownloadDecision).not.toHaveBeenCalled();
+      expect(screen.queryByText(/item_card.download.decision/)).toBeNull();
+    } finally {
+      store.set(userAtom, allowed);
+    }
+  });
+
+  test("shows the decision for a single item before downloading", async () => {
+    jest.mocked(getDownloadDecision).mockResolvedValue({
+      kind: "transcode",
+      reasons: ["SubtitleCodecNotSupported"],
+    });
+    await render(<DownloadSingleItem item={MOVIE} />);
+
+    await openSheet();
+
+    expect(
+      await screen.findByText("item_card.download.decision_transcode"),
+    ).toBeTruthy();
+    expect(getDownloadDecision).toHaveBeenCalledWith(
+      expect.objectContaining({ mediaSourceId: "source-1" }),
+      expect.anything(),
+    );
+  });
+
+  test("asks nothing before the sheet opens", async () => {
+    await render(<DownloadSingleItem item={MOVIE} />);
+
+    await act(async () => {
+      await jest.runOnlyPendingTimersAsync();
+    });
+
+    expect(getDownloadDecision).not.toHaveBeenCalled();
+  });
+
+  test("checks only the unwatched episodes when the sheet is set to", async () => {
+    jest
+      .mocked(getDownloadDecision)
+      .mockResolvedValue({ kind: "transcode", reasons: [] });
+    const watched = {
+      ...episode(1),
+      UserData: { Played: true },
+    } as BaseItemDto;
+    await renderSeasonDownload([watched, episode(2), episode(3)]);
+    await openSheet();
+    // The spec `t` drops the counts, so read the episodes the summary lists.
+    await fireEvent.press(
+      await screen.findByText("item_card.download.decisions_summary"),
+    );
+    const listed = () =>
+      screen
+        .getAllByText(/^Episode \d/)
+        .map((row) => String(row.props.children).split("  ")[0]);
+    expect(listed()).toEqual(["Episode 1", "Episode 2", "Episode 3"]);
+
+    await fireEvent(screen.getByRole("switch"), "valueChange", true);
+
+    expect(listed()).toEqual(["Episode 2", "Episode 3"]);
+    // Episodes 2 and 3 were answered already; the toggle only shrinks the set.
+    expect(getDownloadDecision).toHaveBeenCalledTimes(3);
+  });
+
+  test("lets the user download while checks are still running", async () => {
+    jest
+      .mocked(getDownloadDecision)
+      .mockImplementation((_request, signal) => pendingUntilAborted(signal));
+    jest.mocked(getDownloadStreamUrl).mockResolvedValue({
+      url: "http://server/download",
+      sessionId: null,
+      mediaSource: MEDIA_SOURCE,
+    });
+    await render(<DownloadSingleItem item={MOVIE} />);
+    await openSheet();
+    expect(getDownloadDecision).toHaveBeenCalledTimes(1);
+    const [, signal] = jest.mocked(getDownloadDecision).mock.calls[0];
+    expect(signal?.aborted).toBe(false);
+
+    await confirmDownload();
+
+    expect(mockStartBackgroundDownload).toHaveBeenCalledTimes(1);
+  });
+
+  test("does not check an item with no media source", async () => {
+    await render(<DownloadSingleItem item={FOLDER} />);
+
+    await openSheet();
+    await act(async () => {
+      await jest.runOnlyPendingTimersAsync();
+    });
+
+    expect(getDownloadDecision).not.toHaveBeenCalled();
+  });
+
+  test("stops checking when the sheet closes", async () => {
+    let signal: AbortSignal | undefined;
+    jest
+      .mocked(getDownloadDecision)
+      .mockImplementation((_request, querySignal) => {
+        signal = querySignal;
+        return pendingUntilAborted(querySignal);
+      });
+    await render(<DownloadSingleItem item={MOVIE} />);
+    await openSheet();
+    await act(async () => {
+      await jest.runOnlyPendingTimersAsync();
+    });
+    expect(signal?.aborted).toBe(false);
+
+    await act(async () => {
+      mockSheetProps.onDismiss?.();
+    });
+
+    expect(signal?.aborted).toBe(true);
+  });
+
+  describe("with two sheets open", () => {
+    // Each check's signal, by the item it asks about.
+    let signals: Record<string, (AbortSignal | undefined)[]>;
+
+    beforeEach(() => {
+      signals = {};
+      jest
+        .mocked(getDownloadDecision)
+        .mockImplementation((request, querySignal) => {
+          const id = request.item?.Id ?? "";
+          signals[id] = [...(signals[id] ?? []), querySignal];
+          return pendingUntilAborted(querySignal);
+        });
+    });
+
+    /** Opens every sheet on screen and lets their checks start. */
+    const openBothSheets = async () => {
+      for (const button of screen.getAllByText("open-download-sheet")) {
+        await fireEvent.press(button);
+      }
+      await act(async () => {
+        await jest.runOnlyPendingTimersAsync();
+      });
+    };
+
+    // CodeRabbit on #2568: closing one sheet cancelled every check, the other
+    // sheet's included, and its preview stayed on "checking" while open.
+    test("closing one leaves the other's checks running", async () => {
+      const other: BaseItemDto = { ...MOVIE, Id: "movie-2", Name: "Other" };
+      await render(
+        <>
+          <DownloadSingleItem item={MOVIE} />
+          <DownloadSingleItem item={other} />
+        </>,
+      );
+      await openBothSheets();
+
+      await act(async () => {
+        mockSheetPropsByMount[0].onDismiss?.();
+      });
+
+      expect(signals["movie-1"].map((s) => s?.aborted)).toEqual([true]);
+      expect(signals["movie-2"].map((s) => s?.aborted)).toEqual([false]);
+    });
+
+    test("closing one keeps a check the other still shows", async () => {
+      await render(
+        <>
+          <DownloadSingleItem item={MOVIE} />
+          <DownloadSingleItem item={MOVIE} />
+        </>,
+      );
+      await openBothSheets();
+      // Same item and choices: both sheets show the one request.
+      expect(signals["movie-1"]).toHaveLength(1);
+
+      await act(async () => {
+        mockSheetPropsByMount[0].onDismiss?.();
+      });
+
+      expect(signals["movie-1"][0]?.aborted).toBe(false);
+    });
   });
 });

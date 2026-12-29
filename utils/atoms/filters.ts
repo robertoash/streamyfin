@@ -11,6 +11,7 @@ export enum SortByOption {
   CommunityRating = "CommunityRating",
   CriticRating = "CriticRating",
   DateCreated = "DateCreated",
+  DateLastContentAdded = "DateLastContentAdded",
   DatePlayed = "DatePlayed",
   PlayCount = "PlayCount",
   ProductionYear = "ProductionYear",
@@ -20,6 +21,7 @@ export enum SortByOption {
   StartDate = "StartDate",
   AirTime = "AirTime",
   Studio = "Studio",
+  IndexNumber = "IndexNumber",
   Random = "Random",
 }
 // These go to the server as they are, so each one is the SDK's own ItemFilter
@@ -44,10 +46,12 @@ export enum SortOrderOption {
   Descending = "Descending",
 }
 
-export const sortOptions: {
+export type SortOption = {
   key: SortByOption;
   value: string;
-}[] = [
+};
+
+export const sortOptions: SortOption[] = [
   { key: SortByOption.Default, value: "Default" },
   { key: SortByOption.SortName, value: "Name" },
   { key: SortByOption.CommunityRating, value: "Community Rating" },
@@ -63,6 +67,7 @@ export const sortOptions: {
 
   { key: SortByOption.AirTime, value: "Air Time" },
   { key: SortByOption.Studio, value: "Studio" },
+  { key: SortByOption.IndexNumber, value: "Index Number" },
 
   { key: SortByOption.Random, value: "Random" },
 ];
@@ -110,19 +115,24 @@ export const sortOrderOptions: {
 ];
 
 export const genreFilterAtom = atom<string[]>([]);
+// Ratings as the server spells them ("PG-13", "TV-MA"), not a normalized scale.
+export const officialRatingFilterAtom = atom<string[]>([]);
 export const tagsFilterAtom = atom<string[]>([]);
 export const yearFilterAtom = atom<string[]>([]);
+// Language tags as Filters2 reports them, not display names (Jellyfin 12+).
+export const audioLanguageFilterAtom = atom<string[]>([]);
+export const subtitleLanguageFilterAtom = atom<string[]>([]);
 export const sortByAtom = atom<SortByOption[]>([SortByOption.Default]);
 export const sortOrderAtom = atom<SortOrderOption[]>([
   SortOrderOption.Ascending,
 ]);
 export const filterByAtom = atom<FilterByOption[]>([]);
 
-// The six atoms above are shared by every library and collection screen, and
+// The filter atoms above are shared by every library and collection screen, and
 // the stack keeps several of those mounted at once. This names the screen
-// whose selection they hold right now: a screen writes its id here together
-// with its filters, and reads them back through useLibraryFilters, which hands
-// them out to that screen only.
+// whose selection they hold right now: a screen writes its id here, then its
+// filters through useScreenFilter, which takes them from that screen only, and
+// reads them back through useLibraryFilters, which hands them out to it only.
 export const filterOwnerAtom = atom<string | null>(null);
 
 export interface SortPreference {
@@ -137,7 +147,8 @@ export interface FilterPreference {
   [libraryId: string]: FilterByOption;
 }
 
-// Genres, years and tags are multi-select, so each library remembers a list.
+// Genres, official ratings, years, tags and the two language filters are multi-select, so each
+// library remembers a list.
 export interface MultiFilterPreference {
   [libraryId: string]: string[];
 }
@@ -211,6 +222,13 @@ export const genrePreferenceAtom = atomWithStorage<MultiFilterPreference>(
   mmkvStorage<MultiFilterPreference>(),
 );
 
+export const officialRatingPreferenceAtom =
+  atomWithStorage<MultiFilterPreference>(
+    "officialRatingPreference",
+    defaultMultiFilterPreference,
+    mmkvStorage<MultiFilterPreference>(),
+  );
+
 export const yearPreferenceAtom = atomWithStorage<MultiFilterPreference>(
   "yearPreference",
   defaultMultiFilterPreference,
@@ -222,6 +240,20 @@ export const tagPreferenceAtom = atomWithStorage<MultiFilterPreference>(
   defaultMultiFilterPreference,
   mmkvStorage<MultiFilterPreference>(),
 );
+
+export const audioLanguagePreferenceAtom =
+  atomWithStorage<MultiFilterPreference>(
+    "audioLanguagePreference",
+    defaultMultiFilterPreference,
+    mmkvStorage<MultiFilterPreference>(),
+  );
+
+export const subtitleLanguagePreferenceAtom =
+  atomWithStorage<MultiFilterPreference>(
+    "subtitleLanguagePreference",
+    defaultMultiFilterPreference,
+    mmkvStorage<MultiFilterPreference>(),
+  );
 
 export const getSortByPreference = (
   libraryId: string,

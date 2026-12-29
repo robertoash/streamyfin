@@ -1,8 +1,12 @@
 import { ItemFields } from "@jellyfin/sdk/lib/generated-client/models";
-import { getItemsApi } from "@jellyfin/sdk/lib/utils/api";
-import { useQuery } from "@tanstack/react-query";
+import { getLibraryApi } from "@jellyfin/sdk/lib/utils/api";
+import {
+  queryOptions as buildQueryOptions,
+  useQuery,
+} from "@tanstack/react-query";
 import { useAtom } from "jotai";
-import { Platform } from "react-native";
+import { TV_CONTENT_REFRESH_MS } from "@/constants/Query";
+import { useTVContentPolling } from "@/hooks/useTVContentPolling";
 import { useDownload } from "@/providers/DownloadProvider";
 import { apiAtom, userAtom } from "@/providers/JellyfinProvider";
 
@@ -18,7 +22,12 @@ type ExtraQueryOptions = {
   staleTime?: number;
 };
 
-export const useItemQuery = (
+/**
+ * The item query's key and request, so a caller that must wait for the page's
+ * own query (Play before the full item arrived) shares its request instead of
+ * starting another.
+ */
+export const useItemQueryOptions = (
   itemId: string | undefined,
   isOffline?: boolean,
   fields?: ItemFields[],
@@ -36,8 +45,20 @@ export const useItemQuery = (
       )
     : fields;
 
-  return useQuery({
-    queryKey: ["item", itemId, finalFields],
+  return buildQueryOptions({
+    // Keep the item prefix for played/favorite updates across field selections.
+    queryKey: [
+      "item",
+      itemId,
+      {
+        source: isOffline ? "download" : "server",
+        // Not the address: it changes when the app moves between the local and
+        // the remote url of one server, and the open page would lose its item.
+        server: user?.ServerId,
+        userId: user?.Id,
+      },
+      finalFields,
+    ],
     queryFn: async () => {
       if (!itemId) throw new Error("Item ID is required");
 
@@ -49,7 +70,7 @@ export const useItemQuery = (
 
       if (!api || !user) return null;
 
-      const response = await getItemsApi(api).getItems({
+      const response = await getLibraryApi(api).getItems({
         ids: [itemId],
         userId: user.Id,
         ...(finalFields && { fields: finalFields }),
@@ -59,12 +80,23 @@ export const useItemQuery = (
       return response.data.Items?.[0] ?? null;
     },
     enabled: !!itemId,
-    staleTime: isOffline ? Infinity : 60 * 1000,
-    refetchInterval: !isOffline && Platform.isTV ? 60 * 1000 : undefined,
+    staleTime: isOffline ? Infinity : TV_CONTENT_REFRESH_MS,
     refetchOnMount: true,
     refetchOnWindowFocus: true,
     refetchOnReconnect: true,
     networkMode: "always",
     ...queryOptions,
+  });
+};
+
+export const useItemQuery = (
+  ...args: Parameters<typeof useItemQueryOptions>
+) => {
+  const options = useItemQueryOptions(...args);
+  const [, isOffline] = args;
+  const polling = useTVContentPolling(options.queryKey, isOffline);
+  return useQuery({
+    ...options,
+    refetchInterval: polling,
   });
 };

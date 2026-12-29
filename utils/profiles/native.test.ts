@@ -1,10 +1,10 @@
 import { stubReactNative } from "@/test-utils/reactNative";
 
 stubReactNative();
-jest.mock("expo", () => ({
-  // codecSupport probes the native MPV module, which no test environment has.
-  requireOptionalNativeModule: () => null,
-}));
+jest.mock(
+  "expo",
+  () => jest.requireActual("@/test-utils/stubModules").expoWithoutNativeModule,
+);
 
 import { generateDeviceProfile } from "./native";
 
@@ -52,5 +52,16 @@ describe("generateDeviceProfile", () => {
     expect(direct?.VideoCodec?.split(",")).toContain("av1");
     expect(video?.VideoCodec).toBe("h264,hevc");
     expect(video?.Container).toBe("ts");
+  });
+
+  // Jellyfin 12 ignores the entry, but on 10.11 it is the only thing that
+  // lets a Live TV channel served as an HLS manifest direct play. Drop it
+  // once 10.11 is no longer supported, not before.
+  test("MPV still lists hls as a direct play container for Jellyfin 10.11", () => {
+    const direct = generateDeviceProfile({
+      supportsAv1Transcode: false,
+    }).DirectPlayProfiles.find((p) => p.Type === "Video");
+
+    expect(direct?.Container?.split(",")).toContain("hls");
   });
 });

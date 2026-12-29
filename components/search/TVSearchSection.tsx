@@ -6,7 +6,10 @@ import { Text } from "@/components/common/Text";
 import { TVFocusablePoster } from "@/components/tv/TVFocusablePoster";
 import { TVPosterCard } from "@/components/tv/TVPosterCard";
 import { useScaledTVPosterSizes } from "@/constants/TVPosterSizes";
-import { useScaledTVSizes } from "@/constants/TVSizes";
+import {
+  TVHorizontalListBatching,
+  useScaledTVSizes,
+} from "@/constants/TVSizes";
 import { useScaledTVTypography } from "@/constants/TVTypography";
 
 const SCALE_PADDING = 20;
@@ -113,6 +116,7 @@ export const TVSearchSection: React.FC<TVSearchSectionProps> = ({
                       backgroundColor: "#262626",
                     }}
                   >
+                    {/* biome-ignore lint/plugin: emoji glyph, not text */}
                     <Text style={{ fontSize: 48 }}>👤</Text>
                   </View>
                 )}
@@ -179,6 +183,7 @@ export const TVSearchSection: React.FC<TVSearchSectionProps> = ({
                       backgroundColor: "#262626",
                     }}
                   >
+                    {/* biome-ignore lint/plugin: emoji glyph, not text */}
                     <Text style={{ fontSize: 64 }}>{icon}</Text>
                   </View>
                 )}
@@ -291,9 +296,7 @@ export const TVSearchSection: React.FC<TVSearchSectionProps> = ({
         keyExtractor={(item) => item.Id!}
         renderItem={renderItem}
         showsHorizontalScrollIndicator={false}
-        initialNumToRender={5}
-        maxToRenderPerBatch={3}
-        windowSize={5}
+        {...TVHorizontalListBatching}
         removeClippedSubviews={false}
         getItemLayout={getItemLayout}
         style={{ overflow: "visible" }}

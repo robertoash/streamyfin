@@ -38,11 +38,25 @@ export const SENSITIVE_SETTING_KEYS: ReadonlySet<keyof Settings> = new Set([
  * Nor the secrets: the settings belong to the device, so a seeded key stayed
  * for every account signed in after the one it was served to. They apply at
  * read time instead, while the plugin serves them to whoever is signed in.
+ *
+ * Nor the remote quality: it also holds the receivers this device met and
+ * their own qualities, which a seed written over it dropped. It applies only
+ * when the admin locks it.
  */
 const NEVER_SEED_KEYS: ReadonlySet<keyof Settings> = new Set([
   "sentryEnabled",
+  "remotePlaybackQuality",
   ...SENSITIVE_SETTING_KEYS,
 ]);
+
+/**
+ * Settings where nothing is an answer, which the app stores as null: no
+ * library in the tab bar. An unlocked default reaches these by the seed alone.
+ * As a fallback too, it came back each time the user took it away.
+ */
+const EMPTY_IS_A_CHOICE_KEYS: ReadonlySet<keyof Settings> = new Set([
+  "tabBarLibrary",
+] as const);
 
 /**
  * Effective settings, in precedence order:
@@ -85,6 +99,7 @@ export const resolveEffectiveSettings = (
     if (setting.locked) {
       lockedOverrides[key] = value;
     } else if (
+      !EMPTY_IS_A_CHOICE_KEYS.has(settingsKey) &&
       !hasMeaningfulSettingValue(merged[key]) &&
       hasMeaningfulSettingValue(value)
     ) {
@@ -125,46 +140,63 @@ export const pendingPluginDefaults = (
 };
 
 /**
- * The overlay a plugin refresh should write, computed against the user's
- * CURRENT settings, plus the applied-defaults record to persist (null when no
- * seed happened, so a streamystats-only refresh leaves the record alone and
- * the seed decision is retried on the next one).
+ * The overlay a plugin refresh should write, and the applied-defaults record
+ * to persist with it, or null when there is nothing to seed.
  *
- * The refresh runs while the user can be changing settings — the intro sheet
- * is up during first-run login — so the caller must evaluate this inside the
- * settings write rather than merging against a render-time snapshot. Building
+ * The refresh runs while the user can be changing settings (the intro sheet
+ * is up during first-run login), so the caller merges this into the settings
+ * inside the settings write rather than into a render-time snapshot. Building
  * the merge from the snapshot instead resurrected whatever the user had just
  * overwritten when the refresh's fetch resolved after their toggle.
  */
 export const pluginRefreshOverlay = (
-  current: Partial<Settings>,
   plugin: PluginLockableSettings | undefined,
   recorded: AppliedPluginDefaults,
   normalize: NormalizePluginValue,
 ): {
   overlay: Partial<Settings>;
-  applied: AppliedPluginDefaults | null;
+  applied: AppliedPluginDefaults;
 } | null => {
+  // Only what the admin declared is applied. An admin who wants to impose a
+  // search engine declares searchEngine, locked to impose it or unlocked to
+  // propose it, like any other setting: inferring it from a Streamystats
+  // address took the choice away without saying so.
+  //
   // A record an earlier build wrote names Seerr's settings as Jellyseerr's:
   // read under the old names, a default applied then would be applied again.
   const applied = { ...recorded } as Record<string, unknown>;
   renameLegacySeerrSettings(applied);
 
   const pending = pendingPluginDefaults(plugin, applied, normalize);
-  const enableStreamystats =
-    !!plugin?.streamyStatsServerUrl?.value &&
-    current.searchEngine !== "Streamystats";
-  if (Object.keys(pending).length === 0 && !enableStreamystats) {
+  if (Object.keys(pending).length === 0) {
     return null;
   }
   return {
-    overlay: {
-      ...pending,
-      ...(enableStreamystats ? { searchEngine: "Streamystats" } : {}),
-    },
-    applied:
-      Object.keys(pending).length > 0 ? { ...applied, ...pending } : null,
+    overlay: pending,
+    applied: { ...applied, ...pending },
   };
+};
+
+/**
+ * The applied-defaults record once these settings are back to their reference:
+ * the defaults the server gives now count as applied, and any other is
+ * forgotten, so one the admin sets later applies as on a new install. Without
+ * the first half, the next refresh would seed over what the user picks since.
+ */
+export const appliedAfterReset = (
+  keys: readonly (keyof Settings)[],
+  plugin: PluginLockableSettings | undefined,
+  recorded: AppliedPluginDefaults,
+  normalize: NormalizePluginValue,
+): AppliedPluginDefaults => {
+  const applied = { ...recorded } as Record<string, unknown>;
+  renameLegacySeerrSettings(applied);
+  const inForce = pendingPluginDefaults(plugin, {}, normalize);
+  for (const key of keys) {
+    if (key in inForce) applied[key] = inForce[key];
+    else delete applied[key];
+  }
+  return applied as AppliedPluginDefaults;
 };
 
 /**

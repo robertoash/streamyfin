@@ -2,26 +2,22 @@ import { act, renderHook } from "@testing-library/react-native";
 import { createStore, Provider } from "jotai";
 import type { PropsWithChildren } from "react";
 import {
+  audioLanguageFilterAtom,
   filterByAtom,
   filterOwnerAtom,
   genreFilterAtom,
+  officialRatingFilterAtom,
   SortByOption,
   SortOrderOption,
   sortByAtom,
   sortOrderAtom,
+  subtitleLanguageFilterAtom,
   tagsFilterAtom,
   yearFilterAtom,
 } from "@/utils/atoms/filters";
 import { useLibraryFilters } from "./useLibraryFilters";
 
-jest.mock(
-  "react-native-mmkv",
-  () => jest.requireActual("@/test-utils/mmkv").mmkvModule,
-);
 // settings.ts drags in the provider stack, and nothing here reads a setting.
-jest.mock("@/utils/atoms/settings", () => ({
-  useSettings: () => ({ settings: {} }),
-}));
 
 const MOVIES = "f137a2dd21bbc1b99aa5c0f6bf02a805";
 const SHOWS = "a656b907eb3a73532e40e44b968d0225";
@@ -40,11 +36,19 @@ const renderFilters = async (store: Store, screenId: string) =>
 const claim = (
   store: Store,
   screenId: string,
-  selection: { years?: string[]; sortBy?: SortByOption } = {},
+  selection: {
+    years?: string[];
+    officialRatings?: string[];
+    audioLanguages?: string[];
+    sortBy?: SortByOption;
+  } = {},
 ) => {
   store.set(genreFilterAtom, []);
+  store.set(officialRatingFilterAtom, selection.officialRatings ?? []);
   store.set(yearFilterAtom, selection.years ?? []);
   store.set(tagsFilterAtom, []);
+  store.set(audioLanguageFilterAtom, selection.audioLanguages ?? []);
+  store.set(subtitleLanguageFilterAtom, []);
   store.set(sortByAtom, [selection.sortBy ?? SortByOption.SortName]);
   store.set(sortOrderAtom, [SortOrderOption.Ascending]);
   store.set(filterByAtom, []);
@@ -81,8 +85,11 @@ describe("the filters a library screen queries with", () => {
 
     expect(result.current).toEqual({
       genres: [],
+      officialRatings: [],
       years: [],
       tags: [],
+      audioLanguages: [],
+      subtitleLanguages: [],
       sortBy: [SortByOption.Random],
       sortOrder: [SortOrderOption.Ascending],
       filterBy: [],
@@ -111,6 +118,30 @@ describe("the filters a library screen queries with", () => {
 
     expect(result.current).toBe(own);
     expect(result.current?.years).toEqual(["2019"]);
+  });
+
+  // Ratings live in a shared atom like the rest: a library that followed it
+  // would query again with the ratings another one picked.
+  test("keeps its own official ratings when another screen picks one", async () => {
+    const store = createStore();
+    const { result } = await renderFilters(store, MOVIES);
+    await act(async () => claim(store, MOVIES, { officialRatings: ["PG"] }));
+
+    await act(async () => claim(store, SHOWS, { officialRatings: ["TV-MA"] }));
+
+    expect(result.current?.officialRatings).toEqual(["PG"]);
+  });
+
+  // The language filters live in shared atoms like the rest: a library that
+  // followed them would query again in the language another one picked.
+  test("keeps its own languages when another screen picks one", async () => {
+    const store = createStore();
+    const { result } = await renderFilters(store, MOVIES);
+    await act(async () => claim(store, MOVIES, { audioLanguages: ["swe"] }));
+
+    await act(async () => claim(store, SHOWS, { audioLanguages: ["jpn"] }));
+
+    expect(result.current?.audioLanguages).toEqual(["swe"]);
   });
 
   // A second visit to a library is a new screen. While the first visit's name

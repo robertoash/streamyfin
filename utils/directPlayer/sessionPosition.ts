@@ -1,3 +1,5 @@
+import type { BaseItemDto } from "@jellyfin/sdk/lib/generated-client/models";
+import { isLiveTvItem } from "@/utils/jellyfin/media/isLiveTvItem";
 import { msToTicks } from "@/utils/time";
 
 /**
@@ -47,4 +49,29 @@ export function resolveSessionPositionTicks(session: {
   return session.hasLivePosition
     ? msToTicks(session.positionMs)
     : session.startTicks;
+}
+
+/**
+ * Position (ticks) the player is told to start from: the route's
+ * playbackPosition wins, since it is rewritten during playback, otherwise the
+ * item's stored resume position. The route is deep-linkable, so the param is
+ * parsed whole rather than by prefix: parseInt would turn "1200invalid" into
+ * a position instead of falling back, and NaN would reach the player.
+ */
+export function resolveStartTicks(
+  playbackPosition: string | number | undefined,
+  resumeTicks: number | null | undefined,
+  item?: Pick<BaseItemDto, "Type"> | null,
+): number {
+  if (isLiveTvItem(item)) return 0;
+  let positionTicks = playbackPosition;
+  if (typeof positionTicks === "string") {
+    const raw = positionTicks.trim();
+    positionTicks = raw ? Number(raw) : undefined;
+  }
+  return typeof positionTicks === "number" &&
+    Number.isInteger(positionTicks) &&
+    positionTicks >= 0
+    ? positionTicks
+    : (resumeTicks ?? 0);
 }

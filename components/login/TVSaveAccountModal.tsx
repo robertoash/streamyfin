@@ -4,16 +4,22 @@ import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Animated,
+  BackHandler,
   Easing,
+  Keyboard,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   TVFocusGuideView,
   View,
+  type ViewInstance,
 } from "react-native";
 import { Text } from "@/components/common/Text";
-import { TVPinInput, type TVPinInputRef } from "@/components/inputs/TVPinInput";
+import { TVPinInput } from "@/components/inputs/TVPinInput";
 import { TVOptionCard, useTVFocusAnimation } from "@/components/tv";
+import { tvSheetBacking } from "@/components/tv/tvSheetBacking";
+import { useScaledTVTypography } from "@/constants/TVTypography";
 import { scaleSize } from "@/utils/scaleSize";
 import type { AccountSecurityType } from "@/utils/secureCredentials";
 
@@ -64,6 +70,7 @@ const TVSaveButton: React.FC<{
   disabled?: boolean;
   hasTVPreferredFocus?: boolean;
 }> = ({ onPress, label, disabled = false, hasTVPreferredFocus = false }) => {
+  const typography = useScaledTVTypography();
   const { focused, handleFocus, handleBlur, animatedStyle } =
     useTVFocusAnimation({ scaleAmount: 1.05, duration: 120 });
 
@@ -72,9 +79,13 @@ const TVSaveButton: React.FC<{
       onPress={onPress}
       onFocus={handleFocus}
       onBlur={handleBlur}
-      disabled={disabled}
-      focusable={!disabled}
-      hasTVPreferredFocus={hasTVPreferredFocus && !disabled}
+      hasTVPreferredFocus={hasTVPreferredFocus}
+      accessibilityRole='button'
+      accessibilityLabel={label}
+      // Android wires accessibilityState.disabled to View.setEnabled, which
+      // unfocuses the button and kills the preferred-focus flip, so only
+      // tvOS gets the metadata.
+      accessibilityState={Platform.OS === "ios" ? { disabled } : undefined}
     >
       <Animated.View
         style={[
@@ -102,7 +113,7 @@ const TVSaveButton: React.FC<{
         />
         <Text
           style={{
-            fontSize: scaleSize(16),
+            fontSize: typography.callout,
             color: focused ? "#000" : "#fff",
             fontWeight: "600",
           }}
@@ -120,6 +131,7 @@ const TVBackButton: React.FC<{
   label: string;
   hasTVPreferredFocus?: boolean;
 }> = ({ onPress, label, hasTVPreferredFocus = false }) => {
+  const typography = useScaledTVTypography();
   const { focused, handleFocus, handleBlur, animatedStyle } =
     useTVFocusAnimation({ scaleAmount: 1.05, duration: 120 });
 
@@ -129,6 +141,8 @@ const TVBackButton: React.FC<{
       onFocus={handleFocus}
       onBlur={handleBlur}
       hasTVPreferredFocus={hasTVPreferredFocus}
+      accessibilityRole='button'
+      accessibilityLabel={label}
     >
       <Animated.View
         style={[
@@ -151,7 +165,7 @@ const TVBackButton: React.FC<{
         />
         <Text
           style={{
-            fontSize: scaleSize(16),
+            fontSize: typography.callout,
             color: focused ? "#000" : "rgba(255,255,255,0.8)",
             fontWeight: "500",
           }}
@@ -170,22 +184,25 @@ export const TVSaveAccountModal: React.FC<TVSaveAccountModalProps> = ({
   username,
   allowPassword = true,
 }) => {
+  const typography = useScaledTVTypography();
   const { t } = useTranslation();
   const [isReady, setIsReady] = useState(false);
   const [step, setStep] = useState<"select" | "pin">("select");
   const [selectedType, setSelectedType] = useState<AccountSecurityType>("none");
   const [pinCode, setPinCode] = useState("");
   const [pinError, setPinError] = useState<string | null>(null);
-  const pinInputRef = useRef<TVPinInputRef>(null);
 
   // Use useState for focus tracking (per TV focus guide)
-  const [firstCardRef, setFirstCardRef] = useState<View | null>(null);
+  const [firstCardRef, setFirstCardRef] = useState<ViewInstance | null>(null);
 
   const overlayOpacity = useRef(new Animated.Value(0)).current;
   const sheetTranslateY = useRef(new Animated.Value(200)).current;
 
   useEffect(() => {
     if (visible) {
+      // The pad is remote-driven; an IME left open by the sign-in form only
+      // covers it.
+      Keyboard.dismiss();
       // Reset state when opening
       setStep("select");
       setSelectedType("none");
@@ -230,15 +247,6 @@ export const TVSaveAccountModal: React.FC<TVSaveAccountModalProps> = ({
     }
   }, [isReady, firstCardRef, step]);
 
-  useEffect(() => {
-    if (step === "pin" && isReady) {
-      const timer = setTimeout(() => {
-        pinInputRef.current?.focus();
-      }, 150);
-      return () => clearTimeout(timer);
-    }
-  }, [step, isReady]);
-
   const handleOptionSelect = (type: AccountSecurityType) => {
     setSelectedType(type);
     if (type === "pin") {
@@ -275,6 +283,25 @@ export const TVSaveAccountModal: React.FC<TVSaveAccountModalProps> = ({
     onClose();
   };
 
+  // The sheet is an overlay, not a route, so the remote's back button
+  // would pop the page below unless it is intercepted here. Back steps
+  // out of PIN entry before closing.
+  useEffect(() => {
+    if (!visible) return;
+    const subscription = BackHandler.addEventListener(
+      "hardwareBackPress",
+      () => {
+        if (step === "pin") {
+          setStep("select");
+        } else {
+          onClose();
+        }
+        return true;
+      },
+    );
+    return () => subscription.remove();
+  }, [visible, step, onClose]);
+
   if (!visible) return null;
 
   return (
@@ -292,61 +319,84 @@ export const TVSaveAccountModal: React.FC<TVSaveAccountModalProps> = ({
             trapFocusDown
             trapFocusLeft
             trapFocusRight
-            style={styles.content}
+            testID='tv-save-account-panel'
+            style={[styles.content, tvSheetBacking()]}
           >
             {/* Header */}
             <View style={styles.header}>
-              <Text style={styles.title}>{t("save_account.title")}</Text>
-              <Text style={styles.subtitle}>{username}</Text>
+              <Text style={[styles.title, { fontSize: typography.body }]}>
+                {t("save_account.title")}
+              </Text>
+              <Text style={[styles.subtitle, { fontSize: typography.callout }]}>
+                {username}
+              </Text>
             </View>
 
             {step === "select" ? (
               // Security selection step
               <>
-                <Text style={styles.sectionTitle}>
+                <Text
+                  style={[
+                    styles.sectionTitle,
+                    { fontSize: typography.callout },
+                  ]}
+                >
                   {t("save_account.security_option")}
                 </Text>
-                {isReady && (
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    style={styles.scrollView}
-                    contentContainerStyle={styles.scrollContent}
-                  >
-                    {SECURITY_OPTIONS.filter(
-                      (option) => allowPassword || option.type !== "password",
-                    ).map((option, index) => (
-                      <TVOptionCard
-                        key={option.type}
-                        ref={index === 0 ? setFirstCardRef : undefined}
-                        label={t(option.titleKey)}
-                        sublabel={t(option.descriptionKey)}
-                        selected={selectedType === option.type}
-                        hasTVPreferredFocus={index === 0}
-                        onPress={() => handleOptionSelect(option.type)}
-                        width={220}
-                        height={100}
-                      />
-                    ))}
-                  </ScrollView>
-                )}
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={styles.scrollView}
+                  contentContainerStyle={styles.scrollContent}
+                >
+                  {SECURITY_OPTIONS.filter(
+                    (option) => allowPassword || option.type !== "password",
+                  ).map((option, index) => (
+                    <TVOptionCard
+                      key={option.type}
+                      ref={index === 0 ? setFirstCardRef : undefined}
+                      label={t(option.titleKey)}
+                      sublabel={t(option.descriptionKey)}
+                      selected={selectedType === option.type}
+                      hasTVPreferredFocus={isReady && index === 0}
+                      onPress={() => handleOptionSelect(option.type)}
+                      width={220}
+                      height={100}
+                    />
+                  ))}
+                </ScrollView>
               </>
             ) : (
               // PIN entry step
               <>
-                <Text style={styles.sectionTitle}>{t("pin.setup_pin")}</Text>
+                <Text
+                  style={[
+                    styles.sectionTitle,
+                    { fontSize: typography.callout },
+                  ]}
+                >
+                  {t("pin.setup_pin")}
+                </Text>
                 <View style={styles.pinContainer}>
                   <TVPinInput
-                    ref={pinInputRef}
                     value={pinCode}
                     onChangeText={(text) => {
                       setPinCode(text);
                       setPinError(null);
                     }}
                     length={4}
-                    autoFocus
+                    hasTVPreferredFocus={isReady}
                   />
-                  {pinError && <Text style={styles.errorText}>{pinError}</Text>}
+                  {pinError && (
+                    <Text
+                      style={[
+                        styles.errorText,
+                        { fontSize: typography.callout },
+                      ]}
+                    >
+                      {pinError}
+                    </Text>
+                  )}
                 </View>
 
                 {isReady && (
@@ -354,9 +404,9 @@ export const TVSaveAccountModal: React.FC<TVSaveAccountModalProps> = ({
                     <TVBackButton
                       onPress={handleBack}
                       label={t("common.back")}
-                      hasTVPreferredFocus
                     />
                     <TVSaveButton
+                      hasTVPreferredFocus={pinCode.length === 4}
                       onPress={handlePinSave}
                       label={t("save_account.save_button")}
                       disabled={pinCode.length !== 4}
@@ -401,17 +451,14 @@ const styles = StyleSheet.create({
     marginBottom: scaleSize(20),
   },
   title: {
-    fontSize: scaleSize(28),
     fontWeight: "bold",
     color: "#fff",
     marginBottom: scaleSize(4),
   },
   subtitle: {
-    fontSize: scaleSize(16),
     color: "rgba(255,255,255,0.6)",
   },
   sectionTitle: {
-    fontSize: scaleSize(16),
     fontWeight: "500",
     color: "rgba(255,255,255,0.6)",
     marginBottom: scaleSize(16),
@@ -431,6 +478,7 @@ const styles = StyleSheet.create({
     marginTop: scaleSize(20),
     paddingHorizontal: scaleSize(48),
     flexDirection: "row",
+    justifyContent: "center",
     gap: scaleSize(16),
     alignItems: "center",
   },
@@ -441,7 +489,6 @@ const styles = StyleSheet.create({
   },
   errorText: {
     color: "#ef4444",
-    fontSize: scaleSize(14),
     marginTop: scaleSize(12),
     textAlign: "center",
   },

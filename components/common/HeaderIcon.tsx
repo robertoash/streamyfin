@@ -17,7 +17,6 @@
 
 import { Feather } from "@expo/vector-icons";
 import { SymbolView } from "expo-symbols";
-import type { ColorValue } from "react-native";
 import { HEADER_ICON_SIZE } from "./HeaderButton";
 
 /**
@@ -28,9 +27,10 @@ import { HEADER_ICON_SIZE } from "./HeaderButton";
 const HEADER_ICONS = {
   // No `ios` entry on purpose: Cast is a Google mark, so SF Symbols has no
   // equivalent, and every near-miss reads as something else — `airplayvideo` is
-  // AirPlay, which the app offers separately in now-playing. iOS falls back to
-  // the Feather glyph below; Android has the real mark in Material Symbols.
+  // AirPlay, which the output sheet offers separately. iOS falls back to the
+  // Feather glyph below; Android has the real mark in Material Symbols.
   cast: { android: "cast" },
+  castConnected: { android: "cast_connected" },
   sessions: { ios: "play.circle", android: "play_circle" },
   settings: { ios: "gearshape", android: "settings" },
   // `downloaded` is the filled counterpart of `downloads`, not a checkmark —
@@ -54,6 +54,8 @@ const HEADER_ICONS = {
   edit: { ios: "pencil", android: "edit" },
   delete: { ios: "trash", android: "delete" },
   trailer: { ios: "film", android: "movie" },
+  play: { ios: "play.fill", android: "play_arrow" },
+  shuffle: { ios: "shuffle", android: "shuffle" },
   back: { ios: "chevron.backward", android: "chevron_backward" },
 } as const;
 
@@ -71,12 +73,13 @@ const FALLBACK_GLYPHS: Partial<
   Record<HeaderIconName, keyof typeof Feather.glyphMap>
 > = {
   cast: "cast",
+  castConnected: "cast",
 };
 
 interface Props {
   name: HeaderIconName;
   /** Defaults to white; pass a colour to signal a toggle's "on" state. */
-  tintColor?: ColorValue;
+  tintColor?: string;
   /** Only override for icons rendered outside a header. */
   size?: number;
 }

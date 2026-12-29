@@ -18,13 +18,20 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from "react-native-reanimated";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useScaledTVTypography } from "@/constants/TVTypography";
 import { useControlsSafeAreaInsets } from "@/hooks/useControlsSafeAreaInsets";
+import { useSafeAreaInsets } from "@/hooks/useSafeAreaInsets";
+import { useTranscodingProgress } from "@/hooks/useTranscodingProgress";
 import type { TechnicalInfo } from "@/modules/mpv-player";
+import { getStreamFrameRate } from "@/utils/jellyfin/media/getStreamFrameRate";
+import {
+  formatBitrate,
+  formatCodec,
+  formatTranscodeReason,
+  getPlayMethodLabel,
+  type PlayMethod,
+} from "@/utils/jellyfin/media/technicalInfoFormat";
 import { HEADER_LAYOUT } from "./constants";
-
-type PlayMethod = "DirectPlay" | "DirectStream" | "Transcode";
 
 interface TechnicalInfoOverlayProps {
   showControls: boolean;
@@ -32,6 +39,8 @@ interface TechnicalInfoOverlayProps {
   getTechnicalInfo: () => Promise<TechnicalInfo>;
   playMethod?: PlayMethod;
   transcodeReasons?: string[];
+  /** What Auto asked the server for, when it chose the quality. */
+  autoQuality?: string;
   mediaSource?: MediaSourceInfo | null;
   item?: BaseItemDto | null;
   currentSubtitleIndex?: number;
@@ -63,50 +72,6 @@ const getSourceBitrate = (
     (mediaSource?.Bitrate || undefined) ??
     (itemSource?.Bitrate || undefined)
   );
-};
-
-const formatBitrate = (bitsPerSecond: number): string => {
-  const mbps = bitsPerSecond / 1_000_000;
-  if (mbps >= 1) {
-    return `${mbps.toFixed(1)} Mbps`;
-  }
-  const kbps = bitsPerSecond / 1_000;
-  return `${kbps.toFixed(0)} Kbps`;
-};
-
-const formatCodec = (codec: string): string => {
-  // Normalize common codec names
-  const codecMap: Record<string, string> = {
-    h264: "H.264",
-    hevc: "HEVC",
-    h265: "HEVC",
-    vp9: "VP9",
-    vp8: "VP8",
-    av1: "AV1",
-    aac: "AAC",
-    ac3: "AC3",
-    eac3: "E-AC3",
-    dts: "DTS",
-    truehd: "TrueHD",
-    flac: "FLAC",
-    opus: "Opus",
-    mp3: "MP3",
-    // Subtitle codecs
-    srt: "SRT",
-    subrip: "SRT",
-    ass: "ASS",
-    ssa: "SSA",
-    webvtt: "WebVTT",
-    vtt: "WebVTT",
-    pgs: "PGS",
-    hdmv_pgs_subtitle: "PGS",
-    dvd_subtitle: "VobSub",
-    dvdsub: "VobSub",
-    mov_text: "MOV Text",
-    cc_dec: "CC",
-    eia_608: "CC",
-  };
-  return codecMap[codec.toLowerCase()] || codec.toUpperCase();
 };
 
 const formatAudioChannels = (channels: number): string => {
@@ -145,19 +110,6 @@ const formatFps = (fps: number): string => {
   return fps.toFixed(2);
 };
 
-const getPlayMethodLabel = (method: PlayMethod): string => {
-  switch (method) {
-    case "DirectPlay":
-      return "Direct Play";
-    case "DirectStream":
-      return "Direct Stream";
-    case "Transcode":
-      return "Transcoding";
-    default:
-      return method;
-  }
-};
-
 const getPlayMethodColor = (method: PlayMethod): string => {
   switch (method) {
     case "DirectPlay":
@@ -171,39 +123,6 @@ const getPlayMethodColor = (method: PlayMethod): string => {
   }
 };
 
-const formatTranscodeReason = (reason: string): string => {
-  // Convert camelCase/PascalCase to readable format
-  const reasonMap: Record<string, string> = {
-    ContainerNotSupported: "Container not supported",
-    VideoCodecNotSupported: "Video codec not supported",
-    AudioCodecNotSupported: "Audio codec not supported",
-    SubtitleCodecNotSupported: "Subtitle codec not supported",
-    AudioIsExternal: "Audio is external",
-    SecondaryAudioNotSupported: "Secondary audio not supported",
-    VideoProfileNotSupported: "Video profile not supported",
-    VideoLevelNotSupported: "Video level not supported",
-    VideoResolutionNotSupported: "Resolution not supported",
-    VideoBitDepthNotSupported: "Bit depth not supported",
-    VideoFramerateNotSupported: "Framerate not supported",
-    RefFramesNotSupported: "Ref frames not supported",
-    AnamorphicVideoNotSupported: "Anamorphic video not supported",
-    InterlacedVideoNotSupported: "Interlaced video not supported",
-    AudioChannelsNotSupported: "Audio channels not supported",
-    AudioProfileNotSupported: "Audio profile not supported",
-    AudioSampleRateNotSupported: "Sample rate not supported",
-    AudioBitDepthNotSupported: "Audio bit depth not supported",
-    ContainerBitrateExceedsLimit: "Bitrate exceeds limit",
-    VideoBitrateNotSupported: "Video bitrate not supported",
-    AudioBitrateNotSupported: "Audio bitrate not supported",
-    UnknownVideoStreamInfo: "Unknown video stream",
-    UnknownAudioStreamInfo: "Unknown audio stream",
-    DirectPlayError: "Direct play error",
-    VideoRangeTypeNotSupported: "HDR not supported",
-    VideoCodecTagNotSupported: "Video codec tag not supported",
-  };
-  return reasonMap[reason] || reason;
-};
-
 export const TechnicalInfoOverlay: FC<TechnicalInfoOverlayProps> = memo(
   ({
     showControls: _showControls,
@@ -211,6 +130,7 @@ export const TechnicalInfoOverlay: FC<TechnicalInfoOverlayProps> = memo(
     getTechnicalInfo,
     playMethod,
     transcodeReasons,
+    autoQuality,
     mediaSource,
     item,
     currentSubtitleIndex,
@@ -221,6 +141,12 @@ export const TechnicalInfoOverlay: FC<TechnicalInfoOverlayProps> = memo(
     const insets = useSafeAreaInsets();
     const safeInsets = useControlsSafeAreaInsets();
     const [info, setInfo] = useState<TechnicalInfo | null>(null);
+    // Only the server knows how its transcode is going, and only a transcode
+    // has anything to report, so nothing is asked in any other case.
+    const transcoding = useTranscodingProgress(
+      visible && playMethod === "Transcode",
+      item?.Id,
+    );
 
     const opacity = useSharedValue(0);
 
@@ -249,6 +175,7 @@ export const TechnicalInfoOverlay: FC<TechnicalInfoOverlayProps> = memo(
       return {
         videoRange: videoStream?.VideoRangeType,
         bitDepth: videoStream?.BitDepth,
+        frameRate: getStreamFrameRate(videoStream),
         audioChannels: audioStream?.Channels,
         subtitleCodec: subtitleStream?.Codec,
         // Nominal bitrate of the source file. Unlike info.videoBitrate this does
@@ -317,6 +244,15 @@ export const TechnicalInfoOverlay: FC<TechnicalInfoOverlayProps> = memo(
       : styles.reasonText;
     const boxStyle = Platform.isTV ? styles.infoBoxTV : styles.infoBox;
 
+    // The player's own frame rate describes the stream being decoded, so it
+    // wins. Not every engine reports one (ExoPlayer leaves it out when the
+    // container does not carry it): the Jellyfin metadata fills that gap,
+    // except for a transcode. That metadata describes the source file, and
+    // the server may have capped or doubled (deinterlacing) the frame rate.
+    const videoFps =
+      info?.fps ||
+      (playMethod === "Transcode" ? undefined : streamInfo?.frameRate);
+
     return (
       <Animated.View
         style={[styles.container, animatedStyle, containerStyle]}
@@ -333,6 +269,28 @@ export const TechnicalInfoOverlay: FC<TechnicalInfoOverlayProps> = memo(
           {transcodeReasons && transcodeReasons.length > 0 && (
             <Text style={[textStyle, reasonStyle]}>
               {transcodeReasons.map(formatTranscodeReason).join(", ")}
+            </Text>
+          )}
+          {autoQuality && <Text style={textStyle}>{autoQuality}</Text>}
+          {transcoding?.percent !== undefined && (
+            <Text style={textStyle}>
+              {t("player.technical_info.transcode_progress", {
+                percent: transcoding.percent,
+              })}
+            </Text>
+          )}
+          {transcoding?.fps !== undefined && (
+            <Text style={textStyle}>
+              {t("player.technical_info.transcode_speed", {
+                fps: transcoding.fps,
+              })}
+            </Text>
+          )}
+          {transcoding?.hardware !== undefined && (
+            <Text style={textStyle}>
+              {t("player.technical_info.transcode_hardware", {
+                type: transcoding.hardware,
+              })}
             </Text>
           )}
           {info?.videoWidth && info?.videoHeight && (
@@ -352,7 +310,7 @@ export const TechnicalInfoOverlay: FC<TechnicalInfoOverlayProps> = memo(
           {info?.videoCodec && (
             <Text style={textStyle}>
               {t("player.technical_info.video")} {formatCodec(info.videoCodec)}
-              {info.fps ? ` @ ${formatFps(info.fps)} fps` : ""}
+              {videoFps ? ` @ ${formatFps(videoFps)} fps` : ""}
             </Text>
           )}
           {info?.audioCodec && (

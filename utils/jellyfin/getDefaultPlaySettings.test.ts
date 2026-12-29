@@ -5,29 +5,18 @@ import type {
 } from "@jellyfin/sdk/lib/generated-client";
 import type { Settings } from "@/utils/atoms/settings";
 
-jest.mock(
-  "react-native-mmkv",
-  () => jest.requireActual("@/test-utils/mmkv").mmkvModule,
-);
-
 // BitrateSelector is a React component module; only the BITRATES table matters.
-jest.mock("@/components/BitrateSelector", () => ({
-  BITRATES: [{ key: "Max", value: undefined }],
-}));
-// The log module reaches Sentry, whose client keeps a timer running past the
-// last test, so it is stubbed with the surface the modules under test call.
-jest.mock("@/utils/log", () => ({
-  writeToLog: () => undefined,
-  writeInfoLog: () => undefined,
-  writeErrorLog: () => undefined,
-  writeDebugLog: () => undefined,
-  logAndCaptureError: () => undefined,
-  readFromLog: () => [],
-}));
+jest.mock(
+  "@/components/BitrateSelector",
+  () => jest.requireActual("@/test-utils/stubModules").bitrateSelectorModule,
+);
 
 import { clearMmkv } from "@/test-utils/mmkv";
 import { rememberSeriesTrack } from "@/utils/seriesTrackMemory";
-import { getDefaultPlaySettings } from "./getDefaultPlaySettings";
+import {
+  getAdjacentStartTicks,
+  getDefaultPlaySettings,
+} from "./getDefaultPlaySettings";
 
 const audio = (
   index: number,
@@ -282,6 +271,200 @@ describe("subtitle mode", () => {
     expect(result.subtitleIndex).toBe(1);
   });
 
+  // A release often flags its forced track as the default one. A forced track
+  // only covers foreign-language lines, so picking it for full subtitles shows
+  // nothing during the dialogue.
+  describe("a default-flagged forced track beside a full one", () => {
+    const flagged = [
+      audio(0, "eng"),
+      sub(3, "fra", { IsDefault: true, IsForced: true }),
+      sub(4, "fra"),
+      sub(5, "fra"),
+    ];
+
+    // Jellyfin's own Always rule (MediaStreamSelector) skips forced tracks;
+    // Smart only shows subtitles when the audio is another language.
+    test.each(["Always", "Smart"])("%s picks the full track", (mode) => {
+      const result = getDefaultPlaySettings(
+        episode(source(flagged, { audio: 0, subtitle: 4 })),
+        settingsWith({
+          subtitleMode: mode as never,
+          defaultSubtitleLanguage: lang("fra"),
+        }),
+      );
+      expect(result.subtitleIndex).toBe(4);
+    });
+
+    // Default follows the file's flags, like the server's Default rule.
+    test.each(["Default", "OnlyForced"])(
+      "%s keeps the default-flagged forced track",
+      (mode) => {
+        const result = getDefaultPlaySettings(
+          episode(source(flagged, { audio: 0, subtitle: 3 })),
+          settingsWith({
+            subtitleMode: mode as never,
+            defaultSubtitleLanguage: lang("fra"),
+          }),
+        );
+        expect(result.subtitleIndex).toBe(3);
+      },
+    );
+
+    test("the series memory picks the full track the user picked", () => {
+      rememberSeriesTrack("series-1", { subtitleLang: "fra" });
+      const result = getDefaultPlaySettings(
+        episode(source(flagged, { audio: 0, subtitle: 3 })),
+        settingsWith({ subtitleMode: "Default" as never }),
+      );
+      expect(result.subtitleIndex).toBe(4);
+    });
+
+    test("the series memory picks the forced track the user picked", () => {
+      rememberSeriesTrack("series-1", {
+        subtitleLang: "fra",
+        subtitleForced: true,
+      });
+      const result = getDefaultPlaySettings(
+        episode(
+          source(
+            [audio(0, "eng"), sub(2, "fra"), sub(3, "fra", { IsForced: true })],
+            { audio: 0, subtitle: 2 },
+          ),
+        ),
+        settingsWith({ subtitleMode: "Always" as never }),
+      );
+      expect(result.subtitleIndex).toBe(3);
+    });
+
+    // No foreign line to cover: the subtitle mode decides, here Always.
+    test("a forced memory without a forced track falls back to the mode", () => {
+      rememberSeriesTrack("series-1", {
+        subtitleLang: "fra",
+        subtitleForced: true,
+      });
+      const result = getDefaultPlaySettings(
+        episode(
+          source([audio(0, "eng"), sub(2, "eng"), sub(3, "fra")], { audio: 0 }),
+        ),
+        settingsWith({
+          subtitleMode: "Always" as never,
+          defaultSubtitleLanguage: lang("eng"),
+        }),
+      );
+      expect(result.subtitleIndex).toBe(2);
+    });
+
+    test("a default-flagged forced audio track is still the audio pick", () => {
+      const result = getDefaultPlaySettings(
+        episode(
+          source(
+            [
+              audio(0, "fra"),
+              audio(1, "fra", { IsDefault: true, IsForced: true }),
+            ],
+            { audio: 1 },
+          ),
+        ),
+        settingsWith({ defaultAudioLanguage: lang("fra") }),
+      );
+      expect(result.audioIndex).toBe(1);
+    });
+
+    test("a full track flagged default still wins over the first one", () => {
+      const result = getDefaultPlaySettings(
+        episode(
+          source(
+            [
+              audio(0, "eng"),
+              sub(3, "fra", { IsForced: true }),
+              sub(4, "fra"),
+              sub(5, "fra", { IsDefault: true }),
+            ],
+            { audio: 0 },
+          ),
+        ),
+        settingsWith({
+          subtitleMode: "Always" as never,
+          defaultSubtitleLanguage: lang("fra"),
+        }),
+      );
+      expect(result.subtitleIndex).toBe(5);
+    });
+
+    // The closest tag ranks within the full tracks: a bare "fra" forced track
+    // must not shut out a full "fr-FR" one.
+    test("a full regional track beats a forced track with the closer tag", () => {
+      const result = getDefaultPlaySettings(
+        episode(
+          source(
+            [
+              audio(0, "eng"),
+              sub(3, "fra", { IsDefault: true, IsForced: true }),
+              sub(4, "fr-FR"),
+            ],
+            { audio: 0, subtitle: 3 },
+          ),
+        ),
+        settingsWith({
+          subtitleMode: "Always" as never,
+          defaultSubtitleLanguage: lang("fra"),
+        }),
+      );
+      expect(result.subtitleIndex).toBe(4);
+    });
+
+    // No preferred language is the setting everyone starts with. The server
+    // then takes any full track, and so does the app when none of them matches.
+    test.each([
+      ["Always", undefined],
+      ["Smart", undefined],
+      ["Always", "deu"],
+      ["Smart", "deu"],
+    ])("%s with preference %s falls back to the full track", (mode, code) => {
+      const result = getDefaultPlaySettings(
+        episode(source(flagged, { audio: 0, subtitle: 3 })),
+        settingsWith({
+          subtitleMode: mode as never,
+          ...(code && { defaultSubtitleLanguage: lang(code) }),
+        }),
+      );
+      expect(result.subtitleIndex).toBe(4);
+    });
+
+    test.each(["Always", "Smart"])(
+      "%s without a preference still shows a forced track that is alone",
+      (mode) => {
+        const result = getDefaultPlaySettings(
+          episode(
+            source([audio(0, "eng"), sub(3, "fra", { IsForced: true })], {
+              audio: 0,
+            }),
+          ),
+          settingsWith({ subtitleMode: mode as never }),
+        );
+        expect(result.subtitleIndex).toBe(3);
+      },
+    );
+
+    test("the forced track is still taken when it is the only match", () => {
+      const result = getDefaultPlaySettings(
+        episode(
+          source(
+            [audio(0, "eng"), sub(2, "eng"), sub(3, "fra", { IsForced: true })],
+            {
+              audio: 0,
+            },
+          ),
+        ),
+        settingsWith({
+          subtitleMode: "Always" as never,
+          defaultSubtitleLanguage: lang("fra"),
+        }),
+      );
+      expect(result.subtitleIndex).toBe(3);
+    });
+  });
+
   test("Smart disables subtitles when audio already matches the preference", () => {
     const result = getDefaultPlaySettings(
       episode(source(streams, { audio: 3 })),
@@ -390,5 +573,202 @@ describe("precedence", () => {
       }),
     );
     expect(result.subtitleIndex).toBe(0);
+  });
+});
+
+describe("picks made on another version of the item", () => {
+  const version = (id: string, streams: MediaStream[]) => ({
+    ...source(streams),
+    Id: id,
+  });
+  const a = version("a", [
+    audio(1, "eng"),
+    audio(2, "fre"),
+    sub(3, "eng"),
+    sub(4, "fre"),
+  ]);
+  const b = version("b", [
+    audio(1, "eng"),
+    audio(2, "ger"),
+    audio(3, "fre"),
+    sub(4, "eng"),
+    sub(5, "fre"),
+  ]);
+  const onVersion = (target: MediaSourceInfo) => ({
+    ...episode(target),
+    MediaSources: [target],
+  });
+
+  // The remember settings carry a track to the next item, not to another
+  // version of the same one.
+  test("carries a pick whatever the remember settings say", () => {
+    const result = getDefaultPlaySettings(
+      onVersion(b),
+      settingsWith({ rememberSubtitleSelections: false }),
+      { indexes: { subtitleIndex: 4 }, pickedOn: { subtitle: a } },
+    );
+    expect(result.subtitleIndex).toBe(5);
+  });
+
+  test("leaves the series memory to the remember settings", () => {
+    rememberSeriesTrack("series-1", { subtitleLang: "fre" });
+    const result = getDefaultPlaySettings(
+      onVersion({ ...b, DefaultSubtitleStreamIndex: 4 }),
+      settingsWith({ rememberSubtitleSelections: false }),
+      { indexes: { audioIndex: 2 }, pickedOn: { audio: a } },
+    );
+    expect(result.subtitleIndex).toBe(4);
+  });
+
+  test("matches each pick from the version it was made on", () => {
+    const c = version("c", [audio(1, "fre"), sub(2, "fre"), sub(3, "eng")]);
+    const result = getDefaultPlaySettings(onVersion(c), settingsWith({}), {
+      indexes: { audioIndex: 2, subtitleIndex: 4 },
+      pickedOn: { audio: a, subtitle: b },
+    });
+    expect(result).toEqual(
+      expect.objectContaining({ audioIndex: 1, subtitleIndex: 3 }),
+    );
+  });
+
+  // Smart turns subtitles on for audio in another language than the one the
+  // subtitles are wanted in: it must read the audio the pick resolved to.
+  test("applies the subtitle mode to the audio the pick resolved to", () => {
+    const result = getDefaultPlaySettings(
+      onVersion({ ...b, DefaultAudioStreamIndex: 1 }),
+      settingsWith({
+        subtitleMode: "Smart" as never,
+        defaultSubtitleLanguage: lang("eng"),
+      }),
+      { indexes: { audioIndex: 2 }, pickedOn: { audio: a } },
+    );
+    expect(result).toEqual(
+      expect.objectContaining({ audioIndex: 3, subtitleIndex: 4 }),
+    );
+  });
+});
+
+describe("version carry-over on sequential play", () => {
+  // Jellyfin 12 groups alternate episode versions in MediaSources like movie
+  // versions. Advancing an episode keeps the version the user was watching,
+  // matched by name the way jellyfin-web's getMatchingMediaSource does.
+  const named = (id: string, name: string, streams: MediaStream[] = []) => ({
+    ...source(streams),
+    Id: id,
+    Name: name,
+  });
+  const twoVersions = (): BaseItemDto => ({
+    ...episode(named("next-1080", "1080p")),
+    MediaSources: [
+      named("next-1080", "1080p", [sub(0, "eng")]),
+      named("next-4k", "4K", [sub(0, "fre"), sub(1, "eng")]),
+    ],
+  });
+
+  test("picks the next episode's version with the same name", () => {
+    const result = getDefaultPlaySettings(twoVersions(), settingsWith({}), {
+      indexes: { subtitleIndex: 0 },
+      source: named("cur-4k", "4K", [sub(0, "eng")]),
+    });
+    expect(result.mediaSource?.Id).toBe("next-4k");
+    // Track carry-over ranks against the matched version's streams.
+    expect(result.subtitleIndex).toBe(1);
+  });
+
+  test("falls back to the first version when no name matches", () => {
+    const result = getDefaultPlaySettings(twoVersions(), settingsWith({}), {
+      source: named("cur-720", "720p"),
+    });
+    expect(result.mediaSource?.Id).toBe("next-1080");
+  });
+
+  test("offline keeps the first version", () => {
+    // A download's item lists every server version, not only the one on disk.
+    const result = getDefaultPlaySettings(twoVersions(), settingsWith({}), {
+      source: named("cur-4k", "4K"),
+      offline: true,
+    });
+    expect(result.mediaSource?.Id).toBe("next-1080");
+  });
+
+  test("uses the first version without a previous source", () => {
+    const result = getDefaultPlaySettings(twoVersions(), settingsWith({}));
+    expect(result.mediaSource?.Id).toBe("next-1080");
+  });
+});
+
+describe("getAdjacentStartTicks", () => {
+  const resumed = (sources: MediaSourceInfo[]): BaseItemDto => ({
+    Id: "ep-2",
+    MediaSources: sources,
+    UserData: { Key: "", PlaybackPositionTicks: 600 },
+  });
+
+  test("the primary version resumes at the item's position", () => {
+    const item = resumed([{ Id: "ep-2" }, { Id: "ep-2-4k" }]);
+    expect(getAdjacentStartTicks(item, { Id: "ep-2" }, false, "12.0.0")).toBe(
+      600,
+    );
+  });
+
+  test("an alternate version does not take the primary's position", () => {
+    // Jellyfin 12 keeps UserData per version: the item's is the primary's.
+    const item = resumed([{ Id: "ep-2" }, { Id: "ep-2-4k" }]);
+    expect(
+      getAdjacentStartTicks(item, { Id: "ep-2-4k" }, false, "12.0.0"),
+    ).toBe(0);
+  });
+
+  // Before Jellyfin 12 the versions share the primary's UserData: starting
+  // one from the top would throw the resume point away.
+  test.each([
+    ["on Jellyfin 10.11", "10.11.2"],
+    ["while the server version is not known", undefined],
+  ])(
+    "an alternate version resumes at the item's position %s",
+    (_case, version) => {
+      const item = resumed([{ Id: "ep-2" }, { Id: "ep-2-4k" }]);
+      expect(
+        getAdjacentStartTicks(item, { Id: "ep-2-4k" }, false, version),
+      ).toBe(600);
+    },
+  );
+
+  test("plugin streams are not versions and keep the item's position", () => {
+    // None of the sources is the item itself, so none has its own UserData.
+    const item = resumed([{ Id: "stream-a" }, { Id: "stream-b" }]);
+    expect(
+      getAdjacentStartTicks(item, { Id: "stream-a" }, false, "12.0.0"),
+    ).toBe(600);
+  });
+
+  test("a download keeps its own position", () => {
+    // The record's item lists every server version, so the source matched
+    // here need not be the one on disk; its position is kept as before.
+    const item = resumed([{ Id: "ep-2" }, { Id: "ep-2-4k" }]);
+    expect(getAdjacentStartTicks(item, { Id: "ep-2-4k" }, true, "12.0.0")).toBe(
+      600,
+    );
+  });
+});
+
+describe("the quality", () => {
+  const movie: BaseItemDto = { Id: "movie", Type: "Movie" };
+
+  // The player measures what Auto stands for; here it is only handed on.
+  test("is Auto, the default, before the settings are loaded", () => {
+    expect(getDefaultPlaySettings(movie, null).bitrate).toEqual({
+      key: "Auto",
+      value: undefined,
+    });
+  });
+
+  test("is the one the settings hold", () => {
+    const eight = { key: "8 Mb/s", value: 8_000_000 };
+
+    expect(
+      getDefaultPlaySettings(movie, { defaultBitrate: eight } as Settings)
+        .bitrate,
+    ).toBe(eight);
   });
 });

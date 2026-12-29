@@ -20,7 +20,7 @@ enum TVControl: Hashable {
 	case previousEpisode, skipBack, previousChapter, playPause
 	case nextChapter, skipForward, nextEpisode, skipSegment
 	case mute
-	case quality, audio, subtitles, speed, episodes, more, chapters
+	case quality, audio, subtitles, speed, episodes, more, chapters, syncPlay
 }
 
 @available(tvOS 26.0, *)
@@ -47,10 +47,22 @@ struct TVControlsRow: View {
 		return lastFocused
 	}
 
+	// The group's queue decides these, and it changes under a focused button
+	// (pressing Next on the second to last item). `.disabled` would take the
+	// button out of the focus graph and move focus to a neighbour, so the
+	// button stays focusable, dims, and drops the press.
+	private var canStepPrevious: Bool {
+		!viewModel.isSyncPlayActive || viewModel.syncPlay?.hasPrevious == true
+	}
+
+	private var canStepNext: Bool {
+		!viewModel.isSyncPlayActive || viewModel.syncPlay?.hasNext == true
+	}
+
 	private func isAvailable(_ control: TVControl) -> Bool {
 		switch control {
 		case .previousEpisode, .nextEpisode:
-			return viewModel.metadata?.isEpisode == true
+			return viewModel.isSyncPlayActive || viewModel.metadata?.isEpisode == true
 		case .previousChapter, .nextChapter, .chapters:
 			return !viewModel.chapters.isEmpty
 		case .quality:
@@ -60,26 +72,38 @@ struct TVControlsRow: View {
 		case .subtitles:
 			return !viewModel.subtitleMenu.isEmpty || viewModel.subtitleSearchEnabled
 		case .episodes:
-			return !viewModel.episodeList.isEmpty
+			return !viewModel.isSyncPlayActive && !viewModel.episodeList.isEmpty
+		case .syncPlay:
+			return viewModel.isSyncPlayActive
 		case .skipSegment:
 			return viewModel.activeSegment != nil
-		case .mute, .skipBack, .skipForward, .playPause, .speed, .more:
+		case .speed:
+			return viewModel.canChangeSpeed
+		case .skipBack, .skipForward:
+			// A live stream has nowhere to skip to.
+			return !viewModel.isLive
+		case .mute, .playPause, .more:
 			return true
 		}
 	}
 
 	var body: some View {
 		HStack(spacing: 22) {
-			if viewModel.metadata?.isEpisode == true {
-				iconButton("backward.end.fill") { viewModel.playPreviousEpisode() }
+			if viewModel.isSyncPlayActive || viewModel.metadata?.isEpisode == true {
+				iconButton("backward.end.fill") {
+					if canStepPrevious { viewModel.playPreviousEpisode() }
+				}
+					.opacity(canStepPrevious ? 1 : 0.4)
 					.focused($focusedControl, equals: .previousEpisode)
 					.tvFocusGated(focusGate, TVControl.previousEpisode)
 			}
-			iconButton(skipSymbol("gobackward", viewModel.seekBackwardSec)) {
-				viewModel.seekBackward()
+			if isAvailable(.skipBack) {
+				seekIconButton("gobackward", viewModel.seekBackwardSec) {
+					viewModel.seekBackward()
+				}
+				.focused($focusedControl, equals: .skipBack)
+				.tvFocusGated(focusGate, TVControl.skipBack)
 			}
-			.focused($focusedControl, equals: .skipBack)
-			.tvFocusGated(focusGate, TVControl.skipBack)
 			if !viewModel.chapters.isEmpty {
 				iconButton("backward.fill") { viewModel.goToPreviousChapter() }
 					.focused($focusedControl, equals: .previousChapter)
@@ -95,13 +119,18 @@ struct TVControlsRow: View {
 					.focused($focusedControl, equals: .nextChapter)
 					.tvFocusGated(focusGate, TVControl.nextChapter)
 			}
-			iconButton(skipSymbol("goforward", viewModel.seekForwardSec)) {
-				viewModel.seekForward()
+			if isAvailable(.skipForward) {
+				seekIconButton("goforward", viewModel.seekForwardSec) {
+					viewModel.seekForward()
+				}
+				.focused($focusedControl, equals: .skipForward)
+				.tvFocusGated(focusGate, TVControl.skipForward)
 			}
-			.focused($focusedControl, equals: .skipForward)
-			.tvFocusGated(focusGate, TVControl.skipForward)
-			if viewModel.metadata?.isEpisode == true {
-				iconButton("forward.end.fill") { viewModel.playNextEpisode() }
+			if viewModel.isSyncPlayActive || viewModel.metadata?.isEpisode == true {
+				iconButton("forward.end.fill") {
+					if canStepNext { viewModel.playNextEpisode() }
+				}
+					.opacity(canStepNext ? 1 : 0.4)
 					.focused($focusedControl, equals: .nextEpisode)
 					.tvFocusGated(focusGate, TVControl.nextEpisode)
 			}
@@ -126,11 +155,7 @@ struct TVControlsRow: View {
 				Button {
 					viewModel.skipActiveSegment()
 				} label: {
-					Text(
-						segment.type == "Intro"
-							? viewModel.str("skipIntro", "Skip Intro")
-							: viewModel.str("skipCredits", "Skip Credits")
-					)
+					Text(viewModel.skipLabel(for: segment.type))
 					.font(.system(size: 22, weight: .semibold))
 					.frame(height: 34)
 				}
@@ -141,7 +166,14 @@ struct TVControlsRow: View {
 
 			Spacer(minLength: 12)
 
-			if !viewModel.episodeList.isEmpty {
+			if viewModel.isSyncPlayActive {
+				iconButton("person.2.fill") { viewModel.openSyncPlayQueue() }
+					.accessibilityLabel(viewModel.syncStr("queue", "Queue"))
+					.accessibilityIdentifier("syncplay-open-queue")
+					.focused($focusedControl, equals: .syncPlay)
+					.tvFocusGated(focusGate, TVControl.syncPlay)
+			}
+			if !viewModel.isSyncPlayActive && !viewModel.episodeList.isEmpty {
 				iconButton("rectangle.stack.badge.play") {
 					viewModel.showEpisodeList = true
 				}
@@ -170,9 +202,11 @@ struct TVControlsRow: View {
 					.focused($focusedControl, equals: .subtitles)
 					.tvFocusGated(focusGate, TVControl.subtitles)
 			}
-			speedMenu
-				.focused($focusedControl, equals: .speed)
-				.tvFocusGated(focusGate, TVControl.speed)
+			if isAvailable(.speed) {
+				speedMenu
+					.focused($focusedControl, equals: .speed)
+					.tvFocusGated(focusGate, TVControl.speed)
+			}
 			moreMenu
 				.focused($focusedControl, equals: .more)
 				.tvFocusGated(focusGate, TVControl.more)
@@ -412,7 +446,7 @@ struct TVControlsRow: View {
 		onSelect: @escaping (TrackMenuItemRecord) -> Void
 	) -> some View {
 		ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-			menuRow(label: item.label, selected: item.selected) {
+			menuRow(label: TrackRowText.oneLine(item.label, item.detail), selected: item.selected) {
 				onSelect(item)
 			}
 		}
@@ -446,10 +480,13 @@ struct TVControlsRow: View {
 			.frame(width: 34, height: 34)
 	}
 
-	/// "gobackward.30"-style symbol when SF Symbols has the exact count.
-	private func skipSymbol(_ base: String, _ seconds: Double) -> String {
-		let n = Int(seconds.rounded())
-		return [10, 15, 30, 45, 60, 75, 90].contains(n) ? "\(base).\(n)" : base
+	private func seekIconButton(_ prefix: String, _ seconds: Double, action: @escaping () -> Void) -> some View {
+		Button(action: action) {
+			SeekGlyph(prefix: prefix, seconds: seconds, size: 22)
+				.frame(width: 34, height: 34)
+		}
+		.buttonStyle(.glass)
+		.buttonBorderShape(.circle)
 	}
 }
 #endif

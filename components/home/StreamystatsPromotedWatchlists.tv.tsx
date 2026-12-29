@@ -2,20 +2,21 @@ import type {
   BaseItemDto,
   PublicSystemInfo,
 } from "@jellyfin/sdk/lib/generated-client/models";
-import { getItemsApi, getSystemApi } from "@jellyfin/sdk/lib/utils/api";
+import { getLibraryApi, getSystemApi } from "@jellyfin/sdk/lib/utils/api";
 import { useQuery } from "@tanstack/react-query";
 import { useSegments } from "expo-router";
 import { useAtomValue } from "jotai";
 import { useCallback, useMemo } from "react";
 import { FlatList, View, type ViewProps } from "react-native";
-
 import { Text } from "@/components/common/Text";
 import { getItemNavigation } from "@/components/common/TouchableItemRouter";
 import { TVPosterCard } from "@/components/tv/TVPosterCard";
+import { TV_CONTENT_REFRESH_MS } from "@/constants/Query";
 import { useScaledTVPosterSizes } from "@/constants/TVPosterSizes";
 import { useScaledTVSizes } from "@/constants/TVSizes";
 import { useScaledTVTypography } from "@/constants/TVTypography";
 import useRouter from "@/hooks/useAppRouter";
+import { useTVContentPolling } from "@/hooks/useTVContentPolling";
 import { useTVItemActionModal } from "@/hooks/useTVItemActionModal";
 import { apiAtom, userAtom } from "@/providers/JellyfinProvider";
 import { useSettings } from "@/utils/atoms/settings";
@@ -49,14 +50,16 @@ const WatchlistSection: React.FC<WatchlistSectionProps> = ({
   const segments = useSegments();
   const from = (segments as string[])[2] || "(home)";
 
+  const itemsKey = [
+    "streamystats",
+    "watchlist",
+    watchlist.id,
+    jellyfinServerId,
+    settings?.streamyStatsServerUrl,
+  ];
+  const itemsPolling = useTVContentPolling(itemsKey);
   const { data: items, isLoading } = useQuery({
-    queryKey: [
-      "streamystats",
-      "watchlist",
-      watchlist.id,
-      jellyfinServerId,
-      settings?.streamyStatsServerUrl,
-    ],
+    queryKey: itemsKey,
     queryFn: async (): Promise<BaseItemDto[]> => {
       if (!settings?.streamyStatsServerUrl || !api?.accessToken || !user?.Id) {
         return [];
@@ -77,7 +80,7 @@ const WatchlistSection: React.FC<WatchlistSectionProps> = ({
         return [];
       }
 
-      const response = await getItemsApi(api).getItems({
+      const response = await getLibraryApi(api).getItems({
         userId: user.Id,
         ids: itemIds,
         fields: ["PrimaryImageAspectRatio", "Genres"],
@@ -90,8 +93,8 @@ const WatchlistSection: React.FC<WatchlistSectionProps> = ({
       Boolean(settings?.streamyStatsServerUrl) &&
       Boolean(api?.accessToken) &&
       Boolean(user?.Id),
-    staleTime: 60 * 1000,
-    refetchInterval: 60 * 1000,
+    staleTime: TV_CONTENT_REFRESH_MS,
+    refetchInterval: itemsPolling,
     refetchOnWindowFocus: false,
   });
 
@@ -119,9 +122,9 @@ const WatchlistSection: React.FC<WatchlistSectionProps> = ({
           <TVPosterCard
             item={item}
             orientation='vertical'
-            onPress={() => handleItemPress(item)}
-            onLongPress={() => showItemActions(item)}
-            onFocus={() => onItemFocus?.(item)}
+            onPress={handleItemPress}
+            onLongPress={showItemActions}
+            onFocus={onItemFocus}
             width={posterSizes.poster}
           />
         </View>
@@ -258,17 +261,19 @@ export const StreamystatsPromotedWatchlists: React.FC<
 
   const jellyfinServerId = serverInfo?.Id;
 
+  const watchlistsKey = [
+    "streamystats",
+    "promotedWatchlists",
+    jellyfinServerId,
+    settings?.streamyStatsServerUrl,
+  ];
+  const watchlistsPolling = useTVContentPolling(watchlistsKey);
   const {
     data: watchlists,
     isLoading,
     isError,
   } = useQuery({
-    queryKey: [
-      "streamystats",
-      "promotedWatchlists",
-      jellyfinServerId,
-      settings?.streamyStatsServerUrl,
-    ],
+    queryKey: watchlistsKey,
     queryFn: async (): Promise<StreamystatsWatchlist[]> => {
       if (
         !settings?.streamyStatsServerUrl ||
@@ -296,8 +301,8 @@ export const StreamystatsPromotedWatchlists: React.FC<
       Boolean(api?.accessToken) &&
       Boolean(jellyfinServerId) &&
       Boolean(user?.Id),
-    staleTime: 60 * 1000,
-    refetchInterval: 60 * 1000,
+    staleTime: TV_CONTENT_REFRESH_MS,
+    refetchInterval: watchlistsPolling,
     refetchOnWindowFocus: false,
   });
 

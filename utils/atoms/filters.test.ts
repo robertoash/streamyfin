@@ -1,4 +1,7 @@
-import { ItemFilter } from "@jellyfin/sdk/lib/generated-client/models";
+import {
+  ItemFilter,
+  ItemSortBy,
+} from "@jellyfin/sdk/lib/generated-client/models";
 import { renderHook } from "@testing-library/react-native";
 import { createStore } from "jotai";
 import { clearMmkv } from "@/test-utils/mmkv";
@@ -6,13 +9,11 @@ import { storage } from "@/utils/mmkv";
 import {
   FilterByPreferenceAtom,
   getFilterByPreference,
+  officialRatingPreferenceAtom,
+  SortByOption,
   useFilterOptions,
 } from "./filters";
 
-jest.mock(
-  "react-native-mmkv",
-  () => jest.requireActual("@/test-utils/mmkv").mmkvModule,
-);
 // settings.ts drags in the provider stack; the filter options only read the
 // Kefin Tweaks toggle from it.
 jest.mock("./settings", () => ({
@@ -113,5 +114,45 @@ describe("the saved filter of a library", () => {
     storage.set(STORAGE_KEY, "null");
 
     expect(readSavedPreferences()).toEqual({});
+  });
+});
+
+describe("sort options", () => {
+  // The library screens send the chosen option to GET /Items as it is, so an
+  // option the server does not know is a request it rejects.
+  test("every option but the app's own Default is a server sort key", () => {
+    const serverKeys: string[] = Object.values(ItemSortBy);
+
+    for (const key of Object.values(SortByOption)) {
+      if (key === SortByOption.Default) continue;
+      expect(serverKeys).toContain(key);
+    }
+  });
+
+  // The library page accepts a sortBy from its URL when it is a SortByOption
+  // value, so the enum holds only keys a sort list can offer: the music keys
+  // come with the music sort list.
+  test("has no music sort keys before a list offers them", () => {
+    expect(Object.values(SortByOption)).not.toContain("Album");
+    expect(Object.values(SortByOption)).not.toContain("AlbumArtist");
+    expect(Object.values(SortByOption)).not.toContain("Artist");
+  });
+});
+
+describe("the saved official ratings of a library", () => {
+  test("round-trip through storage under their own key", () => {
+    const writer = createStore();
+    writer.sub(officialRatingPreferenceAtom, () => undefined);
+    writer.set(officialRatingPreferenceAtom, { movies: ["PG-13", "R"] });
+
+    const reader = createStore();
+    reader.sub(officialRatingPreferenceAtom, () => undefined);
+
+    expect(reader.get(officialRatingPreferenceAtom)).toEqual({
+      movies: ["PG-13", "R"],
+    });
+    expect(storage.getString("officialRatingPreference")).toBe(
+      JSON.stringify({ movies: ["PG-13", "R"] }),
+    );
   });
 });

@@ -2,21 +2,21 @@ import { Ionicons } from "@expo/vector-icons";
 import {
   BottomSheetBackdrop,
   type BottomSheetBackdropProps,
-  BottomSheetModal,
   BottomSheetView,
 } from "@gorhom/bottom-sheet";
 import type React from "react";
 import { useCallback, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Platform, TouchableOpacity, View } from "react-native";
-import { Swipeable } from "react-native-gesture-handler";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import ReanimatedSwipeable from "react-native-gesture-handler/ReanimatedSwipeable";
+import { BottomSheetModal } from "@/components/common/BottomSheetModal";
 import { Colors } from "@/constants/Colors";
+import { useSafeAreaInsets } from "@/hooks/useSafeAreaInsets";
 import { useSheetOpenState } from "@/hooks/useSheetOpenState";
-import {
-  deleteAccountCredential,
-  type SavedServer,
-  type SavedServerAccount,
+import { useJellyfin } from "@/providers/JellyfinProvider";
+import type {
+  SavedServer,
+  SavedServerAccount,
 } from "@/utils/secureCredentials";
 import { Button } from "./Button";
 import { Text } from "./common/Text";
@@ -39,6 +39,7 @@ export const AccountsSheet: React.FC<AccountsSheetProps> = ({
   onAccountDeleted,
 }) => {
   const { t } = useTranslation();
+  const { removeSavedCredential } = useJellyfin();
   const insets = useSafeAreaInsets();
   const bottomSheetModalRef = useRef<BottomSheetModal>(null);
 
@@ -82,7 +83,7 @@ export const AccountsSheet: React.FC<AccountsSheetProps> = ({
           text: t("common.remove"),
           style: "destructive",
           onPress: async () => {
-            await deleteAccountCredential(server.address, account.userId);
+            await removeSavedCredential(server.address, account.userId);
             onAccountDeleted?.();
           },
         },
@@ -146,7 +147,7 @@ export const AccountsSheet: React.FC<AccountsSheetProps> = ({
           {/* Account List */}
           <View className='bg-neutral-800 rounded-xl overflow-hidden mb-4'>
             {server.accounts.map((account, index) => (
-              <Swipeable
+              <ReanimatedSwipeable
                 key={account.userId}
                 renderRightActions={() => renderRightActions(account)}
                 overshootRight={false}
@@ -185,10 +186,10 @@ export const AccountsSheet: React.FC<AccountsSheetProps> = ({
                   <Ionicons
                     name={getSecurityIcon(account.securityType)}
                     size={18}
-                    color={Colors.primary}
+                    color={Colors.icon}
                   />
                 </TouchableOpacity>
-              </Swipeable>
+              </ReanimatedSwipeable>
             ))}
           </View>
 

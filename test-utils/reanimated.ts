@@ -1,4 +1,22 @@
-import { useRef } from "react";
+import {
+  type ComponentType,
+  createElement,
+  forwardRef,
+  useEffect,
+  useReducer,
+  useRef,
+} from "react";
+import { ScrollView, Text, View } from "react-native";
+import type { SharedValue } from "react-native-reanimated";
+
+// Reanimated's interpolation module has no native code, so the double runs the
+// real one rather than a copy: past the range it extends unless told to clamp.
+const { Extrapolation, interpolate } = jest.requireActual<
+  Pick<
+    typeof import("react-native-reanimated"),
+    "Extrapolation" | "interpolate"
+  >
+>("react-native-reanimated/lib/module/interpolation");
 
 /** Writes made from JS that the UI thread has not taken yet. */
 const heldWrites: (() => void)[] = [];
@@ -24,16 +42,42 @@ export const releaseSharedValueWrites = () => {
   for (const write of heldWrites.splice(0)) write();
 };
 
-const sharedValue = <Value>(initial: Value) => {
+const reactions = new Set<() => void>();
+let runningReactions = false;
+
+const triggerReanimatedReactions = () => {
+  if (runningReactions) return;
+  runningReactions = true;
+  try {
+    for (const r of [...reactions]) r();
+  } finally {
+    runningReactions = false;
+  }
+};
+
+const sameProps = (a: object, b: object) => {
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((key) =>
+      Object.is(
+        (a as Record<string, unknown>)[key],
+        (b as Record<string, unknown>)[key],
+      ),
+    )
+  );
+};
+
+export const makeSharedValue = <Value>(initial: Value) => {
   let held = initial;
+  const land = (next: Value) => {
+    const changed = !Object.is(held, next);
+    held = next;
+    if (changed) triggerReanimatedReactions();
+  };
   const write = (next: Value) => {
-    if (holding) {
-      heldWrites.push(() => {
-        held = next;
-      });
-    } else {
-      held = next;
-    }
+    if (holding) heldWrites.push(() => land(next));
+    else land(next);
   };
   return {
     get value() {
@@ -45,6 +89,27 @@ const sharedValue = <Value>(initial: Value) => {
     get: () => held,
     set: write,
   };
+};
+
+/** A shared value double, typed as the prop or argument it stands in for. */
+export const shared = <Value>(value: Value) =>
+  makeSharedValue(value) as unknown as SharedValue<Value>;
+
+const Animated = {
+  View,
+  Text,
+  ScrollView,
+  // The real one applies `animatedProps` on the UI thread; here they land as
+  // plain props, so a spec sees what the component draws.
+  createAnimatedComponent: (component: ComponentType<object>) =>
+    forwardRef<unknown, { animatedProps?: object }>(
+      ({ animatedProps, ...props }, ref) =>
+        createElement(component as ComponentType<{ ref: unknown }>, {
+          ...props,
+          ...animatedProps,
+          ref,
+        }),
+    ),
 };
 
 /**
@@ -64,13 +129,86 @@ const sharedValue = <Value>(initial: Value) => {
  * which needs the native worklets runtime.
  */
 export const reanimatedModule = {
+  default: Animated,
+  ...Animated,
+  FadeOut: {},
   // A worklet asking for a function to run on the JS thread: here it is
   // already there.
   runOnJS:
     <Args extends unknown[]>(fn: (...args: Args) => void) =>
     (...args: Args) =>
       fn(...args),
-  useAnimatedReaction: () => {},
+  useAnimatedReaction: (
+    prepare: () => unknown,
+    react: (current: unknown, previous: unknown) => void,
+    deps: unknown[] = [],
+  ) => {
+    const prevRef = useRef<unknown>(undefined);
+    const prepareRef = useRef(prepare);
+    prepareRef.current = prepare;
+    const reactRef = useRef(react);
+    reactRef.current = react;
+
+    useEffect(() => {
+      const runner = () => {
+        const current = prepareRef.current();
+        reactRef.current(current, prevRef.current);
+        prevRef.current = current;
+      };
+      reactions.add(runner);
+      runner();
+      return () => {
+        reactions.delete(runner);
+      };
+    }, deps);
+  },
   useSharedValue: <Value>(initial: Value) =>
-    useRef(sharedValue(initial)).current,
+    useRef(makeSharedValue(initial)).current,
+  // The real one is a ref the UI thread resolves; a plain ref stands in.
+  useAnimatedRef: () => useRef(null),
+  useScrollViewOffset: (_animatedRef: unknown) =>
+    useRef(makeSharedValue(0)).current,
+  useDerivedValue: <Value>(updater: () => Value) => ({ value: updater() }),
+  useAnimatedStyle: (updater: () => object) => updater(),
+  // The real one updates the props on the UI thread whenever a shared value
+  // they read changes; here such a change renders the component again.
+  useAnimatedProps: (updater: () => object) => {
+    const [, renderAgain] = useReducer((count: number) => count + 1, 0);
+    const updaterRef = useRef(updater);
+    updaterRef.current = updater;
+    const props = updater();
+    const shownRef = useRef(props);
+    shownRef.current = props;
+    useEffect(() => {
+      const reaction = () => {
+        if (!sameProps(updaterRef.current(), shownRef.current)) renderAgain();
+      };
+      reactions.add(reaction);
+      // An effect that ran before this one may already have written.
+      reaction();
+      return () => {
+        reactions.delete(reaction);
+      };
+    }, []);
+    return props;
+  },
+  withTiming: (toValue: unknown) => toValue,
+  withDelay: (_delay: unknown, animation: unknown) => animation,
+  withRepeat: (animation: unknown) => animation,
+  cancelAnimation: () => {},
+  interpolate,
+  // Colors are not blended: the end one once the input reaches its end.
+  interpolateColor: (
+    value: number,
+    [, inputEnd]: number[],
+    [outputStart, outputEnd]: string[],
+  ) => (value >= inputEnd ? outputEnd : outputStart),
+  Easing: {
+    bezier: () => ({}),
+    out: () => ({}),
+    cubic: {},
+    inOut: () => ({}),
+    ease: {},
+  },
+  Extrapolation,
 };

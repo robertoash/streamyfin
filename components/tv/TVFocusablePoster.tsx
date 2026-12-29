@@ -3,9 +3,10 @@ import {
   Animated,
   Easing,
   Pressable,
-  View,
+  type ViewInstance,
   type ViewStyle,
 } from "react-native";
+import { Colors } from "@/constants/Colors";
 
 export interface TVFocusablePosterProps {
   children: React.ReactNode;
@@ -21,7 +22,7 @@ export interface TVFocusablePosterProps {
   /** When true, the item remains focusable even when disabled (for navigation purposes) */
   focusableWhenDisabled?: boolean;
   /** Setter function for the ref (for focus guide destinations) */
-  refSetter?: (ref: View | null) => void;
+  refSetter?: (ref: ViewInstance | null) => void;
 }
 
 export const TVFocusablePoster: React.FC<TVFocusablePosterProps> = ({
@@ -49,7 +50,7 @@ export const TVFocusablePoster: React.FC<TVFocusablePosterProps> = ({
       useNativeDriver: true,
     }).start();
 
-  const shadowColor = glowColor === "white" ? "#ffffff" : "#a855f7";
+  const shadowColor = glowColor === "white" ? "#ffffff" : Colors.primary;
 
   return (
     <Pressable

@@ -1,7 +1,6 @@
 import {
   BottomSheetBackdrop,
   type BottomSheetBackdropProps,
-  BottomSheetModal,
   BottomSheetScrollView,
 } from "@gorhom/bottom-sheet";
 import type { BottomSheetModalMethods } from "@gorhom/bottom-sheet/lib/typescript/types";
@@ -15,6 +14,7 @@ import {
   type ViewProps,
 } from "react-native";
 import { Button } from "@/components/Button";
+import { BottomSheetModal } from "@/components/common/BottomSheetModal";
 import { Text } from "@/components/common/Text";
 import { PlatformDropdown } from "@/components/PlatformDropdown";
 import { SeasonPicker } from "@/components/seerr/SeasonPicker";
@@ -24,7 +24,12 @@ import { SHEET_MAX_HEIGHT_RATIO } from "@/constants/Values";
 import { useSeerr } from "@/hooks/useSeerr";
 import { useSeerrSeasonRequest } from "@/hooks/useSeerrSeasonRequest";
 import { writeDebugLog } from "@/utils/log";
-import { canRequestForOthers } from "@/utils/seerr/requests";
+import {
+  canRequestForOthers,
+  requestTagIds,
+  requestTagsLabel,
+} from "@/utils/seerr/requests";
+import { rootFolderLabel } from "@/utils/seerr/rootFolder";
 import type {
   MediaRequestBody,
   MediaType,
@@ -170,16 +175,17 @@ const RequestModal = forwardRef<
       refetchOnMount: "always",
     });
 
+    // As Seerr's own form: a server with no profile or folder set for anime
+    // gives an anime those of any other series.
     const defaultProfile: QualityProfile | undefined = useMemo(
       () =>
         defaultServiceDetails?.profiles.find(
           (p) =>
             p.id ===
-            (isAnime
-              ? defaultServiceDetails.server?.activeAnimeProfileId
-              : defaultServiceDetails.server?.activeProfileId),
+            ((isAnime && defaultServiceDetails.server?.activeAnimeProfileId) ||
+              defaultServiceDetails.server?.activeProfileId),
         ),
-      [defaultServiceDetails],
+      [defaultServiceDetails, isAnime],
     );
 
     const defaultFolder: RootFolder | undefined = useMemo(
@@ -187,11 +193,10 @@ const RequestModal = forwardRef<
         defaultServiceDetails?.rootFolders.find(
           (f) =>
             f.path ===
-            (isAnime
-              ? defaultServiceDetails?.server.activeAnimeDirectory
-              : defaultServiceDetails.server?.activeDirectory),
+            ((isAnime && defaultServiceDetails.server?.activeAnimeDirectory) ||
+              defaultServiceDetails.server?.activeDirectory),
         ),
-      [defaultServiceDetails],
+      [defaultServiceDetails, isAnime],
     );
 
     const defaultTags: Tag[] = useMemo(() => {
@@ -203,7 +208,7 @@ const RequestModal = forwardRef<
           )?.includes(t.id),
         ) ?? [];
       return tags;
-    }, [defaultServiceDetails]);
+    }, [defaultServiceDetails, isAnime]);
 
     const seasonTitle = useMemo(() => {
       if (!requestBody?.seasons || requestBody.seasons.length === 0) {
@@ -217,13 +222,9 @@ const RequestModal = forwardRef<
       });
     }, [requestBody?.seasons]);
 
-    // freeSpace is optional on a root folder the service hasn't scanned yet.
-    const pathTitleExtractor = (item: RootFolder) =>
-      `${item.path}${item.freeSpace ? ` (${item.freeSpace.bytesToReadable()})` : ""}`;
-
     // The service's active directory may not match any root folder (changed
     // or removed server-side), so `defaultFolder` — despite its type — can be
-    // undefined and must never be handed to pathTitleExtractor unchecked.
+    // undefined and must never be handed to rootFolderLabel unchecked.
     const selectedFolder: RootFolder | undefined = useMemo(
       () =>
         defaultServiceDetails?.rootFolders.find(
@@ -265,7 +266,7 @@ const RequestModal = forwardRef<
           options:
             defaultServiceDetails?.rootFolders.map((folder) => ({
               type: "radio" as const,
-              label: pathTitleExtractor(folder),
+              label: rootFolderLabel(folder),
               value: folder.id.toString(),
               selected:
                 (requestOverrides.rootFolder || defaultFolder?.path) ===
@@ -285,6 +286,11 @@ const RequestModal = forwardRef<
       ],
     );
 
+    const tagIds = useMemo(
+      () => requestTagIds(requestOverrides.tags, defaultTags),
+      [requestOverrides.tags, defaultTags],
+    );
+
     const tagsOptions = useMemo(
       () => [
         {
@@ -292,12 +298,10 @@ const RequestModal = forwardRef<
             defaultServiceDetails?.tags.map((tag) => ({
               type: "toggle" as const,
               label: tag.label,
-              value:
-                requestOverrides.tags?.includes(tag.id) ||
-                defaultTags.some((dt) => dt.id === tag.id),
+              value: tagIds.includes(tag.id),
               onToggle: () =>
                 setRequestOverrides((prev) => {
-                  const currentTags = prev.tags || defaultTags.map((t) => t.id);
+                  const currentTags = requestTagIds(prev.tags, defaultTags);
                   const hasTag = currentTags.includes(tag.id);
                   return {
                     ...prev,
@@ -309,7 +313,7 @@ const RequestModal = forwardRef<
             })) || [],
         },
       ],
-      [defaultServiceDetails?.tags, defaultTags, requestOverrides.tags],
+      [defaultServiceDetails?.tags, defaultTags, tagIds],
     );
 
     const usersOptions = useMemo(
@@ -434,7 +438,9 @@ const RequestModal = forwardRef<
                   <Text
                     style={{
                       fontSize: 15,
-                      color: canToggleAll ? Colors.primary : SheetColors.idle,
+                      color: canToggleAll
+                        ? Colors.primaryLightRGB
+                        : SheetColors.idle,
                     }}
                   >
                     {selecting
@@ -520,7 +526,7 @@ const RequestModal = forwardRef<
                         <View className='bg-neutral-900 h-10 rounded-xl border-neutral-800 border px-3 py-2 flex flex-row items-center justify-between'>
                           <Text numberOfLines={1}>
                             {selectedFolder
-                              ? pathTitleExtractor(selectedFolder)
+                              ? rootFolderLabel(selectedFolder)
                               : "—"}
                           </Text>
                         </View>
@@ -540,15 +546,10 @@ const RequestModal = forwardRef<
                       trigger={
                         <View className='bg-neutral-900 h-10 rounded-xl border-neutral-800 border px-3 py-2 flex flex-row items-center justify-between'>
                           <Text numberOfLines={1}>
-                            {requestOverrides.tags
-                              ? defaultServiceDetails.tags
-                                  .filter((t) =>
-                                    requestOverrides.tags!.includes(t.id),
-                                  )
-                                  .map((t) => t.label)
-                                  .join(", ") ||
-                                defaultTags.map((t) => t.label).join(", ")
-                              : defaultTags.map((t) => t.label).join(", ")}
+                            {requestTagsLabel(
+                              defaultServiceDetails.tags,
+                              tagIds,
+                            ) ?? t("seerr.no_tags")}
                           </Text>
                         </View>
                       }

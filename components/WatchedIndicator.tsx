@@ -3,6 +3,7 @@ import type { BaseItemDto } from "@jellyfin/sdk/lib/generated-client/models";
 import React from "react";
 import { Platform, View, type ViewStyle } from "react-native";
 import { Text } from "@/components/common/Text";
+import { Colors } from "@/constants/Colors";
 import { scaleSize } from "@/utils/scaleSize";
 
 const isAggregateType = (item: BaseItemDto) =>
@@ -27,7 +28,7 @@ const mobileBadgeBase: ViewStyle = {
   right: 4,
   height: 20,
   borderRadius: 10,
-  backgroundColor: "#9333ea",
+  backgroundColor: Colors.primary,
   alignItems: "center",
   justifyContent: "center",
 };
@@ -36,8 +37,7 @@ const mobileBadgeBase: ViewStyle = {
  * Renders the unplayed-episode count badge for Series/BoxSet items that still
  * have episodes left to watch. Returns null for non-aggregate types, fully
  * watched items, or items with no unplayed count, so it is safe to mount
- * unconditionally as an overlay (e.g. on top of the tvOS glass poster, where
- * the watched checkmark is drawn natively and only the count needs RN).
+ * unconditionally as an overlay.
  */
 export const UnplayedCountBadge: React.FC<{ item: BaseItemDto }> = React.memo(
   ({ item }) => {

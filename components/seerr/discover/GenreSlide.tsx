@@ -22,13 +22,14 @@ const GenreSlide: React.FC<SlideProps & ViewProps> = ({ slide, ...props }) => {
         pathname: `/(auth)/(tabs)/${from}/seerr/genre/${genre.id}` as any,
         params: { type: slide.type, name: genre.name },
       }),
-    [slide],
+    [slide, from],
   );
 
   const { data } = useSeerrGenreSliders(slide);
 
   return (
-    data && (
+    // No genres, no row, as on the TV: a heading over nothing reads as broken.
+    !!data?.length && (
       <Slide
         {...props}
         slide={slide}

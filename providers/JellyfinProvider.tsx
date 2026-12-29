@@ -1,12 +1,11 @@
 import "@/augmentations";
 import { type Api, Jellyfin } from "@jellyfin/sdk";
 import type { UserDto } from "@jellyfin/sdk/lib/generated-client/models";
-import { getUserApi } from "@jellyfin/sdk/lib/utils/api";
+import { getAuthenticationApi, getUserApi } from "@jellyfin/sdk/lib/utils/api";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import axios, { AxiosError } from "axios";
+import axios from "axios";
 import { useSegments } from "expo-router";
-import * as SplashScreen from "expo-splash-screen";
-import { atom, useAtom } from "jotai";
+import { atom, useAtom, useAtomValue } from "jotai";
 import type React from "react";
 import {
   createContext,
@@ -20,20 +19,41 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { Platform } from "react-native";
-import { getDeviceNameSync } from "react-native-device-info";
 import { toast } from "sonner-native";
+import {
+  PUSH_DEVICE_PATH,
+  PUSH_REGISTRATION_TIMEOUT_MS,
+} from "@/constants/Notifications";
 import useRouter from "@/hooks/useAppRouter";
-import { useInterval } from "@/hooks/useInterval";
+import {
+  type QuickConnectStatus,
+  useQuickConnect,
+} from "@/hooks/useQuickConnect";
 import { SeerrApi, useSeerr } from "@/hooks/useSeerr";
-import { settingsAtom, useSettings } from "@/utils/atoms/settings";
+import { apiAtom, userAtom } from "@/utils/atoms/api";
+import { releaseLaunchScreen } from "@/utils/atoms/launch";
+import {
+  effectiveSettingsAtom,
+  settingsAtom,
+  useSettings,
+} from "@/utils/atoms/settings";
 import {
   getIntegrationHeaders,
   makeIntegrationHeadersReadableWhileLocked,
   normalizeHttpBaseUrl,
 } from "@/utils/customHeaders";
-import { getOrSetDeviceId } from "@/utils/device";
+import { getDeviceName, getOrSetDeviceId } from "@/utils/device";
 import { markExpectedError } from "@/utils/errors";
 import { createApiWithCustomHeaders } from "@/utils/jellyfin/createApi";
+import {
+  endSessionOnServerAfter,
+  proxyHeadersNow,
+  sessionEndsSettled,
+} from "@/utils/jellyfin/endSession";
+import {
+  hasLegacyRoutePrefix,
+  migrateLegacyServerAddress,
+} from "@/utils/jellyfin/legacyServerAddress";
 import { endsSession } from "@/utils/jellyfin/sessionExpiry";
 import {
   logAndCaptureError,
@@ -43,6 +63,7 @@ import {
 } from "@/utils/log";
 import { storage } from "@/utils/mmkv";
 import { onAppForeground } from "@/utils/onAppForeground";
+import { inRegistrationOrder } from "@/utils/pushRegistration";
 import {
   type AccountSecurityType,
   addAccountToServer,
@@ -50,12 +71,16 @@ import {
   deleteAccountCredential,
   getAccountCredential,
   getCredentialOrForgetAccount,
+  getServerAccounts,
   hashPIN,
   makeServerHeadersReadableWhileLocked,
   migrateToMultiAccount,
+  removeServerFromList,
+  type ServerCredential,
   saveAccountCredential,
   updateAccountToken,
 } from "@/utils/secureCredentials";
+import { seerrKeyFor } from "@/utils/seerr/pluginKey";
 import { deleteSeerrPassword, saveSeerrPassword } from "@/utils/seerrPassword";
 import { signInWithQuickConnect } from "@/utils/seerrQuickConnect";
 import {
@@ -89,49 +114,8 @@ const describeRequestError = (error: unknown): string => {
     : String(error);
 };
 
-const initialApi = (() => {
-  try {
-    const token = storage.getString("token") || null;
-    const serverUrl = storage.getString("serverUrl") || null;
-    if (serverUrl && token) {
-      const id = getOrSetDeviceId();
-      const deviceName = getDeviceNameSync();
-      const jellyfinInstance = new Jellyfin({
-        clientInfo: { name: "Streamyfin", version: APP_VERSION },
-        deviceInfo: {
-          name: deviceName,
-          id,
-        },
-      });
-      return createApiWithCustomHeaders(jellyfinInstance, serverUrl, token);
-    }
-  } catch (e) {
-    console.error("Failed to initialize API synchronously:", e);
-  }
-  return null;
-})();
-
-const initialUser = (() => {
-  try {
-    // Only return a stored user if we also have a token. Otherwise the
-    // user atom would be populated while the api atom is null (e.g. after
-    // a logout that left stale user JSON in storage), which causes
-    // useProtectedRoute to keep us inside the (auth) group instead of
-    // redirecting to /login.
-    const token = storage.getString("token");
-    if (!token) return null;
-    const userStr = storage.getString("user");
-    if (userStr) {
-      return JSON.parse(userStr) as UserDto;
-    }
-  } catch (e) {
-    console.error("Failed to parse initial user synchronously:", e);
-  }
-  return null;
-})();
-
-export const apiAtom = atom<Api | null>(initialApi);
-export const userAtom = atom<UserDto | null>(initialUser);
+// Re-exported so the many importers of the atoms from here keep working.
+export { apiAtom, userAtom };
 export const wsAtom = atom<WebSocket | null>(null);
 export const cacheVersionAtom = atom<number>(0);
 // Set by a login flow that wants the account saved: the protection picker
@@ -148,7 +132,6 @@ interface LoginOptions {
 }
 
 interface JellyfinContextValue {
-  discoverServers: (url: string) => Promise<Server[]>;
   setServer: (server: Server) => Promise<void>;
   removeServer: () => void;
   login: (
@@ -165,6 +148,8 @@ interface JellyfinContextValue {
   logout: () => Promise<void>;
   initiateQuickConnect: () => Promise<string | undefined>;
   stopQuickConnectPolling: () => void;
+  isQuickConnectApproved: () => Promise<boolean | undefined>;
+  quickConnectStatus: QuickConnectStatus;
   loginWithSavedCredential: (
     serverUrl: string,
     userId: string,
@@ -175,6 +160,7 @@ interface JellyfinContextValue {
     password: string,
   ) => Promise<void>;
   removeSavedCredential: (serverUrl: string, userId: string) => Promise<void>;
+  removeSavedServer: (serverUrl: string) => Promise<void>;
   switchServerUrl: (newUrl: string) => void;
 }
 
@@ -182,13 +168,20 @@ const JellyfinContext = createContext<JellyfinContextValue | undefined>(
   undefined,
 );
 
+/**
+ * The credential of a saved account the user removes. A keychain that will not
+ * hand it over leaves its session running, but must not keep the account.
+ */
+const savedCredentialOrNone = (serverUrl: string, userId: string) =>
+  getAccountCredential(serverUrl, userId).catch(() => null);
+
 export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
   children,
 }) => {
   const [jellyfin] = useState<Jellyfin | undefined>(() => {
     try {
       const id = getOrSetDeviceId();
-      const deviceName = getDeviceNameSync();
+      const deviceName = getDeviceName();
       return new Jellyfin({
         clientInfo: { name: "Streamyfin", version: APP_VERSION },
         deviceInfo: {
@@ -213,10 +206,9 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
 
   const [api, setApi] = useAtom(apiAtom);
   const [user, setUser] = useAtom(userAtom);
-  const [isPolling, setIsPolling] = useState<boolean>(false);
-  const [secret, setSecret] = useState<string | null>(null);
   const {
     settings,
+    pluginSettings,
     setPluginSettings,
     forgetPluginSignIns,
     refreshStreamyfinPluginSettings,
@@ -237,21 +229,32 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
   // in itself, so it is the fallback rather than the design.
   //
   // Either way this covers Quick Connect and OIDC logins to Jellyfin, where no
-  // password is ever available. One attempt per server+user per app run, so a
-  // failing server cannot turn into a retry loop.
+  // password is ever available. One attempt per server each time an account
+  // comes in, so a failing server cannot turn into a retry loop.
   const seerrAutoConnectAttempt = useRef<string | null>(null);
+  // Null until storage loads: until then `settings` holds the defaults, which
+  // turn this on and give the plugin's address in place of the user's own.
+  const settingsLoaded = useAtomValue(settingsAtom) !== null;
+  const autoLoginSeerr = settings?.autoLoginSeerr !== false;
+  const seerrApiKey = seerrKeyFor(
+    settings?.seerrServerUrl,
+    settings?.seerrApiKey,
+    pluginSettings,
+  );
+  // An account switched back to comes in again: leaving it ended its Seerr
+  // session. Its own effect, because an account the plugin gives no key stops
+  // the one below before it gets to the guard.
   useEffect(() => {
-    if (!user?.Id) {
-      // Logout invalidates the guard so the next login may connect again.
-      seerrAutoConnectAttempt.current = null;
-      return;
-    }
+    seerrAutoConnectAttempt.current = null;
+  }, [user?.Id]);
+  useEffect(() => {
+    if (!user?.Id) return;
+    if (!settingsLoaded || !autoLoginSeerr) return;
     const serverUrl = settings?.seerrServerUrl;
-    const apiKey = settings?.seerrApiKey;
     // The API-key path. Without a key, the passwordless launch sign-in is
     // SeerrAutoLogin's; gating this on the key keeps the two from both
     // running Quick Connect for the same user and racing to open a session.
-    if (!serverUrl || !apiKey || seerrUser) return;
+    if (!serverUrl || !seerrApiKey || seerrUser) return;
     const attemptKey = `${serverUrl}:${user.Id}`;
     if (seerrAutoConnectAttempt.current === attemptKey) return;
     seerrAutoConnectAttempt.current = attemptKey;
@@ -263,7 +266,8 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
     const seerr = new SeerrApi(
       serverUrl,
       getIntegrationHeaders("seerr"),
-      apiKey,
+      seerrApiKey,
+      stillCurrent,
     );
     void signInToSeerrWithApiKey({
       // Quick Connect first when a session api is there — it needs no key. The
@@ -271,15 +275,16 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
       quickConnect: async () =>
         api ? signInWithQuickConnect(seerr, api, stillCurrent) : undefined,
       loginWithApiKey: () => seerr.loginWithApiKey(userId),
-      forget: () => seerr.forget(),
       stillCurrent,
       signedIn: setSeerrUser,
     });
   }, [
     api,
     user?.Id,
+    settingsLoaded,
+    autoLoginSeerr,
     settings?.seerrServerUrl,
-    settings?.seerrApiKey,
+    seerrApiKey,
     seerrUser,
     setSeerrUser,
   ]);
@@ -293,6 +298,18 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
   // session on the first 401 so the app drops cleanly to the login screen,
   // except Quick Connect's own 401 (see endsSession).
   const sessionExpiredRef = useRef(false);
+  // Tokens a switch of account ends on purpose: once the end lands, the
+  // requests they still had out answer 401, which expires nothing.
+  const leftTokensRef = useRef(new Set<string>());
+  // Numbers the sign-outs and the accounts picked in the order the user made
+  // them, and keeps the number of the last one that went through: a switch
+  // that waited for the session it leaves to end gives way to a later one
+  // that went through meanwhile, and only to that.
+  const accountChangesRef = useRef(0);
+  const accountChangeInRef = useRef(0);
+  // The token the session runs on, to tell a session that starts from the
+  // same one moved to another address.
+  const liveTokenRef = useRef<string | undefined>(undefined);
 
   // Shared teardown for manual logout AND forced session expiry — keeping it
   // in one place prevents the two paths from drifting (a 401 expiry must wipe
@@ -305,9 +322,9 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
     const jellyfinUrl = storage.getString("serverUrl");
     const jellyfinUserId = store.get(userAtom)?.Id;
 
-    // All synchronous teardown first: if the async Seerr cleanup below
-    // fails or resolves late (user may already be re-authenticating), the
-    // session/cache state is already gone.
+    // All synchronous teardown first: if the Seerr cleanup below fails or
+    // ends late (user may already be re-authenticating), the session/cache
+    // state is already gone.
     storage.remove("token");
     storage.remove("user");
     storage.remove("REACT_QUERY_OFFLINE_CACHE");
@@ -317,17 +334,21 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
     setPluginSettings(undefined);
     queryClient.clear();
 
-    if (jellyfinUrl && jellyfinUserId) {
-      await deleteSeerrPassword(jellyfinUrl, jellyfinUserId).catch((e) =>
-        writeErrorLog(`Failed to clear Seerr password: ${e}`),
-      );
-    }
-
+    // Before the first wait: it clears the Seerr data and cuts the requests of
+    // whoever is signed in when it runs, and the next account can be in by the
+    // time the keychain answers below.
     try {
       await clearAllSeerrData();
     } catch (e) {
       writeErrorLog(
         `Failed to clear Seerr data: ${e instanceof Error ? e.message : e}`,
+      );
+    }
+
+    // Filed under the account that left, so it can end late.
+    if (jellyfinUrl && jellyfinUserId) {
+      await deleteSeerrPassword(jellyfinUrl, jellyfinUserId).catch((e) =>
+        writeErrorLog(`Failed to clear Seerr password: ${e}`),
       );
     }
   }, [setUser, setApi, setPluginSettings, clearAllSeerrData, queryClient]);
@@ -343,12 +364,23 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
   useEffect(() => {
     // Only guard an authenticated session. A pre-auth api (login screen) keeps
     // its own handling — a wrong-password 401 is not a session expiry.
-    if (!api?.accessToken) return;
+    const token = api?.accessToken;
+    if (!api || !token) {
+      liveTokenRef.current = undefined;
+      return;
+    }
     sessionExpiredRef.current = false; // re-arm for this fresh session
+    // A saved account switched back to signs in with the token it was left
+    // with, which is in use again. Not a move to another address, which
+    // rebuilds the api on the token a switch can be leaving.
+    if (token !== liveTokenRef.current) leftTokensRef.current.delete(token);
+    liveTokenRef.current = token;
     const interceptorId = api.axiosInstance.interceptors.response.use(
       (response) => response,
       (error) => {
-        if (endsSession(error)) {
+        // A request sent before the session was left can come back after the
+        // next one is in, through this interceptor still.
+        if (endsSession(error) && !leftTokensRef.current.has(token)) {
           handleSessionExpired();
         }
         return Promise.reject(error);
@@ -359,7 +391,7 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
     };
   }, [api, handleSessionExpired]);
 
-  const headers = useMemo(() => {
+  const headers = useMemo((): Record<string, string> => {
     if (!deviceId) return {};
     return {
       authorization: `MediaBrowser Client="Streamyfin", Device=${
@@ -368,84 +400,27 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
     };
   }, [deviceId]);
 
-  const initiateQuickConnect = useCallback(async () => {
-    if (!api || !deviceId) return;
-    try {
-      const response = await api.axiosInstance.post(
-        `${api.basePath}/QuickConnect/Initiate`,
-        null,
-        {
-          headers,
-        },
+  const {
+    initiateQuickConnect,
+    stopQuickConnectPolling,
+    isQuickConnectApproved,
+    quickConnectStatus,
+  } = useQuickConnect({
+    api: deviceId && jellyfin ? api : null,
+    headers,
+    onAuthenticated: async ({ AccessToken, User }, sourceApi) => {
+      if (!jellyfin) return;
+      setUser(User);
+      setApi(
+        createApiWithCustomHeaders(jellyfin, sourceApi.basePath, AccessToken),
       );
-      if (response?.status === 200) {
-        setSecret(response?.data?.Secret);
-        setIsPolling(true);
-        return response.data?.Code;
-      }
-      throw new Error("Failed to initiate quick connect");
-    } catch (error) {
-      console.error(error);
-      throw error;
-    }
-  }, [api, deviceId, headers]);
-
-  const stopQuickConnectPolling = useCallback(() => {
-    setIsPolling(false);
-    setSecret(null);
-  }, []);
-
-  const pollQuickConnect = useCallback(async () => {
-    if (!api || !secret || !jellyfin) return;
-
-    try {
-      const response = await api.axiosInstance.get(
-        `${api.basePath}/QuickConnect/Connect?Secret=${secret}`,
-      );
-
-      if (response.status === 200) {
-        if (response.data.Authenticated) {
-          setIsPolling(false);
-
-          const authResponse = await api.axiosInstance.post(
-            `${api.basePath}/Users/AuthenticateWithQuickConnect`,
-            {
-              secret,
-            },
-            {
-              headers,
-            },
-          );
-
-          const { AccessToken, User } = authResponse.data;
-          setUser(User);
-          setApi(
-            createApiWithCustomHeaders(jellyfin, api.basePath, AccessToken),
-          );
-          storage.set("token", AccessToken);
-          storage.set("user", JSON.stringify(User));
-          // As every other sign-in does: without it the plugin's locks and
-          // Seerr address waited for the next return to the foreground.
-          await refreshStreamyfinPluginSettings();
-          return true;
-        }
-      }
-      return false;
-    } catch (error) {
-      if (error instanceof AxiosError) {
-        if (error.response?.status === 400 || error.response?.status === 404) {
-          setIsPolling(false);
-          setSecret(null);
-          if (error.response?.status === 400) {
-            throw new Error("The code has expired. Please try again.");
-          }
-          return false;
-        }
-      }
-      console.error("Error polling Quick Connect:", error);
-      throw error;
-    }
-  }, [api, secret, headers, jellyfin, refreshStreamyfinPluginSettings]);
+      storage.set("token", AccessToken);
+      storage.set("user", JSON.stringify(User));
+      // As every other sign-in does: without it the plugin's locks and
+      // Seerr address waited for the next return to the foreground.
+      await refreshStreamyfinPluginSettings();
+    },
+  });
 
   useEffect(() => {
     (async () => {
@@ -457,20 +432,12 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
     store.set(apiAtom, api);
   }, [api]);
 
-  useInterval(pollQuickConnect, isPolling ? 1000 : null);
-
   // Refresh plugin settings when the app comes to the foreground. The refresh
   // reads the session when it runs, so the listener is registered once.
   useEffect(
     () => onAppForeground(refreshStreamyfinPluginSettings),
     [refreshStreamyfinPluginSettings],
   );
-
-  const discoverServers = async (url: string): Promise<Server[]> => {
-    const servers =
-      await jellyfin?.discovery.getRecommendedServerCandidates(url);
-    return servers?.map((server) => ({ address: server.address })) || [];
-  };
 
   const setServerMutation = useMutation({
     mutationFn: async (server: Server) => {
@@ -552,11 +519,42 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
     }) => {
       if (!api || !jellyfin) throw new Error("API not initialized");
 
+      // An end still on its way would end this session as well. The user can
+      // pick another server meanwhile: signed in anyway, this token would be
+      // saved beside that server's address, and the next launch would send it
+      // there.
+      const selectedServer = storage.getString("serverUrl");
+      await sessionEndsSettled(api.basePath);
+      if (storage.getString("serverUrl") !== selectedServer) {
+        throw markExpectedError(new Error(t("login.server_changed")));
+      }
+
       try {
         writeInfoLog(`Login: authenticating against ${api.basePath}`);
-        const auth = await api.authenticateUserByName(username, password);
+        // Authenticating writes the token into the Api that asked (SDK 1.0),
+        // so sign in on an instance of its own: the one apiAtom holds must not
+        // change before the new session is published below.
+        const loginApi = createApiWithCustomHeaders(jellyfin, api.basePath);
+        const auth = await getAuthenticationApi(
+          loginApi,
+        ).authenticateUserByName({
+          authenticateUserByName: { Username: username, Pw: password },
+        });
 
         if (auth.data.AccessToken && auth.data.User) {
+          // Checked again: the user can pick another server while this one
+          // checks the password too. The session it opened is held by no one
+          // then, so it is ended there.
+          if (storage.getString("serverUrl") !== selectedServer) {
+            endSessionOnServerAfter(Promise.resolve(), {
+              jellyfin,
+              serverUrl: api.basePath,
+              token: auth.data.AccessToken,
+              userId: auth.data.User.Id,
+            });
+            throw markExpectedError(new Error(t("login.server_changed")));
+          }
+
           // Held from before the session is set: SeerrAutoLogin starts as soon
           // as the plugin's Seerr address reaches it, and would open a second
           // Seerr session for the same user. Let go once the sign-in to Seerr
@@ -614,19 +612,23 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
             });
             // With a plugin-provided API key the auto-connect effect signs in
             // without a password — don't start a password session here, and
-            // don't store the password either.
+            // don't store the password either. With the automatic sign-in off,
+            // by the user or the admin, Seerr is left for them to sign in to.
             if (
+              store.get(effectiveSettingsAtom).autoLoginSeerr !== false &&
               recentPluginSettings?.seerrServerUrl?.value &&
               !recentPluginSettings?.seerrApiKey?.value
             ) {
-              const seerrApi = new SeerrApi(
-                recentPluginSettings.seerrServerUrl.value,
-                getIntegrationHeaders("seerr"),
-              );
               const jellyfinServerUrl = api.basePath;
               const jellyfinUserId = auth.data.User.Id;
               const stillCurrent = () =>
                 store.get(userAtom)?.Id === jellyfinUserId;
+              const seerrApi = new SeerrApi(
+                recentPluginSettings.seerrServerUrl.value,
+                getIntegrationHeaders("seerr"),
+                undefined,
+                stillCurrent,
+              );
               // Not awaited: the user is signed in to Jellyfin already, and a
               // Seerr out of reach would hold the login for the platform's
               // request timeout, once per request.
@@ -635,14 +637,16 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
                   signInWithQuickConnect(seerrApi, authedApi, stillCurrent),
                 test: () => seerrApi.test({ quiet: true }),
                 login: () => seerrApi.login(username, password),
-                forget: () => seerrApi.forget(),
                 stillCurrent,
                 signedIn: setSeerrUser,
                 // Goes to the platform secure store, never MMKV; users who typed
-                // their own URL get nothing stored, and the autoLoginSeerr
-                // toggle opts out.
+                // their own URL get nothing stored. Asked again here: the
+                // setting can be turned off while Seerr answers. The user's own
+                // answer counts too: an admin's lock signs in over it, but does
+                // not keep a password they chose not to leave on the device.
                 rememberPassword: () => {
                   const autoLogin =
+                    store.get(effectiveSettingsAtom).autoLoginSeerr !== false &&
                     store.get(settingsAtom)?.autoLoginSeerr !== false;
                   if (jellyfinServerUrl && jellyfinUserId && autoLogin) {
                     saveSeerrPassword(
@@ -724,13 +728,33 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
 
   const logoutMutation = useMutation({
     mutationFn: async () => {
-      // Fire-and-forget: don't block logout on server cleanup
-      api
-        ?.delete(`/Streamyfin/device/${deviceId}`)
-        .then((_r) => writeInfoLog("Deleted expo push token for device"))
-        .catch((_e) =>
-          writeErrorLog("Failed to delete expo push token for device"),
-        );
+      accountChangeInRef.current = ++accountChangesRef.current;
+      // Not awaited, so sign out does not wait on the server, but in line behind
+      // a registration still on its way, which would otherwise bring the row back.
+      if (api) {
+        const pushRowDeleted = inRegistrationOrder(() =>
+          api.pluginDelete(`${PUSH_DEVICE_PATH}/${deviceId}`, {
+            timeout: PUSH_REGISTRATION_TIMEOUT_MS,
+          }),
+        )
+          .then((_r) => writeInfoLog("Deleted expo push token for device"))
+          .catch((_e) =>
+            writeErrorLog("Failed to delete expo push token for device"),
+          );
+
+        // After the push row, whose delete is sent with the token this ends.
+        const { basePath, accessToken } = api;
+        if (jellyfin && accessToken) {
+          // As at a switch: its late 401s must not sign out the next account.
+          leftTokensRef.current.add(accessToken);
+          endSessionOnServerAfter(pushRowDeleted, {
+            jellyfin,
+            serverUrl: basePath,
+            token: accessToken,
+            userId: user?.Id,
+          });
+        }
+      }
 
       await clearSessionState();
     },
@@ -739,15 +763,84 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
     },
   });
 
+  /**
+   * Ends on the server the session a switch of account leaves, as a sign-out
+   * does, once the next account is known to sign in. Waited for before the
+   * next account goes live: the server ends every session of the device with
+   * it, and would cut the next account's connection once it is open.
+   *
+   * Then puts the next account live through `goLive`, in the same step as the
+   * last check: two switches back from the wait together would otherwise each
+   * check before the other is live.
+   *
+   * False when a sign-out or an account picked after this one went through
+   * during that wait: the switch stops there, or it would undo it.
+   */
+  const switchSessionTo = useCallback(
+    async (
+      serverUrl: string,
+      nextToken: string,
+      change: number,
+      goLive: () => void,
+    ): Promise<boolean> => {
+      for (;;) {
+        // Before the end as well: the session it would leave can already be
+        // the one the user picked after this one.
+        if (accountChangeInRef.current > change) return false;
+        const current = store.get(apiAtom);
+        const token = current?.accessToken;
+        if (jellyfin && current && token && token !== nextToken) {
+          leftTokensRef.current.add(token);
+          endSessionOnServerAfter(Promise.resolve(), {
+            jellyfin,
+            serverUrl: current.basePath,
+            token,
+            userId: store.get(userAtom)?.Id,
+          });
+        }
+        // With no session to leave as well: an end filed while the sign-in
+        // checked its token, a removed account's, would cut the one it opens.
+        await sessionEndsSettled(serverUrl);
+        if (accountChangeInRef.current > change) return false;
+        // An account picked before this one went in during the wait: this
+        // one replaces it, so that session ends too, first.
+        const live = store.get(apiAtom)?.accessToken;
+        if (live && live !== nextToken && !leftTokensRef.current.has(live)) {
+          continue;
+        }
+        accountChangeInRef.current = change;
+        // The same account can come back in, which the reset by user id does
+        // not see, and going live ends its Seerr session or sign-in too.
+        seerrAutoConnectAttempt.current = null;
+        goLive();
+        return true;
+      }
+    },
+    [jellyfin],
+  );
+
   const loginWithSavedCredentialMutation = useMutation({
     mutationFn: async ({
-      serverUrl,
+      serverUrl: savedServerUrl,
       userId,
     }: {
       serverUrl: string;
       userId: string;
     }) => {
       if (!jellyfin) throw new Error("Jellyfin not initialized");
+      const change = ++accountChangesRef.current;
+
+      // An end still on its way would end this session as well. Waited for
+      // before the move below, which takes the custom headers the end goes
+      // out with to the new address.
+      await sessionEndsSettled(savedServerUrl);
+
+      // A server saved under /emby or /mediabrowser moves to its root address
+      // first, while the saved one still answers and can vouch for it: once
+      // the server is on Jellyfin 12 it answers nothing, and the sign-in
+      // fails as if the server were gone.
+      const serverUrl =
+        (await migrateLegacyServerAddress(savedServerUrl)) ?? savedServerUrl;
 
       const credential = await getCredentialOrForgetAccount(serverUrl, userId);
       if (!credential) {
@@ -755,6 +848,13 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
         // attempt: the user is told to sign in again, as for a rejected token.
         throw markExpectedError(new Error(t("server.session_expired")));
       }
+
+      // And once moved, on both addresses: a sign-out during the move files
+      // its end under the one as saved.
+      await Promise.all([
+        sessionEndsSettled(savedServerUrl),
+        sessionEndsSettled(serverUrl),
+      ]);
 
       // Create API instance with saved token
       const apiInstance = createApiWithCustomHeaders(
@@ -770,30 +870,39 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
       try {
         const response = await getUserApi(apiInstance).getCurrentUser();
 
-        // Clear React Query cache to prevent data from previous account lingering
-        queryClient.clear();
-        storage.remove("REACT_QUERY_OFFLINE_CACHE");
-        // Nor what it signs in with: its plugin keys and Seerr address. Its
-        // other plugin settings stay until the refresh below replaces them in
-        // one write: cleared now, a tab they turn on would go and come back,
-        // which takes the app down on Apple TV.
-        forgetPluginSignIns();
-        // Nor its Seerr session, as a sign-out does. Not awaited: what it
-        // clears is gone before it returns, and waiting would let a sign-in of
-        // the previous account finish while it is still the one signed in, and
-        // hand its session over again.
-        clearAllSeerrData().catch((e) =>
-          writeErrorLog(
-            `Failed to clear Seerr data: ${e instanceof Error ? e.message : e}`,
-          ),
-        );
+        const wentLive = await switchSessionTo(
+          serverUrl,
+          credential.token,
+          change,
+          () => {
+            // Clear React Query cache to prevent data from previous account lingering
+            queryClient.clear();
+            storage.remove("REACT_QUERY_OFFLINE_CACHE");
+            // Nor what it signs in with: its plugin keys and Seerr address. Its
+            // other plugin settings stay until the refresh below replaces them in
+            // one write: cleared now, a tab they turn on would go and come back,
+            // which takes the app down on Apple TV.
+            forgetPluginSignIns();
+            // Nor its Seerr session, as a sign-out does. Not awaited: what it
+            // clears is gone before it returns, and waiting would let a sign-in of
+            // the previous account finish while it is still the one signed in, and
+            // hand its session over again.
+            clearAllSeerrData().catch((e) =>
+              writeErrorLog(
+                `Failed to clear Seerr data: ${e instanceof Error ? e.message : e}`,
+              ),
+            );
 
-        // Token is valid, update state
-        setApi(apiInstance);
-        setUser(response.data);
-        storage.set("serverUrl", serverUrl);
-        storage.set("token", credential.token);
-        storage.set("user", JSON.stringify(response.data));
+            // Token is valid, update state
+            setApi(apiInstance);
+            setUser(response.data);
+            storage.set("serverUrl", serverUrl);
+            storage.set("token", credential.token);
+            storage.set("user", JSON.stringify(response.data));
+          },
+        );
+        // Given way to a sign-out or a later pick: its saved token stays.
+        if (!wentLive) return;
 
         // Update account info (in case user changed their avatar)
         if (response.data.PrimaryImageTag !== credential.primaryImageTag) {
@@ -849,7 +958,7 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
 
   const loginWithPasswordMutation = useMutation({
     mutationFn: async ({
-      serverUrl,
+      serverUrl: savedServerUrl,
       username,
       password,
     }: {
@@ -858,6 +967,17 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
       password: string;
     }) => {
       if (!jellyfin) throw new Error("Jellyfin not initialized");
+      const change = ++accountChangesRef.current;
+
+      // As for a saved token: an end still on its way is waited for before
+      // the server moves off a legacy prefix, and after on both addresses.
+      await sessionEndsSettled(savedServerUrl);
+      const serverUrl =
+        (await migrateLegacyServerAddress(savedServerUrl)) ?? savedServerUrl;
+      await Promise.all([
+        sessionEndsSettled(savedServerUrl),
+        sessionEndsSettled(serverUrl),
+      ]);
 
       // Create API instance for the server
       const apiInstance = createApiWithCustomHeaders(jellyfin, serverUrl);
@@ -867,8 +987,10 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
 
       // Authenticate with password
       writeInfoLog(`Login (saved server): authenticating against ${serverUrl}`);
-      const auth = await apiInstance
-        .authenticateUserByName(username, password)
+      const auth = await getAuthenticationApi(apiInstance)
+        .authenticateUserByName({
+          authenticateUserByName: { Username: username, Pw: password },
+        })
         .catch((error) => {
           writeToLog(
             axios.isAxiosError(error) &&
@@ -881,35 +1003,44 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
         });
 
       if (auth.data.AccessToken && auth.data.User) {
-        // Clear React Query cache to prevent data from previous account lingering
-        queryClient.clear();
-        storage.remove("REACT_QUERY_OFFLINE_CACHE");
-        // Nor what it signs in with: its plugin keys and Seerr address. Its
-        // other plugin settings stay until the refresh below replaces them in
-        // one write: cleared now, a tab they turn on would go and come back,
-        // which takes the app down on Apple TV.
-        forgetPluginSignIns();
-        // Nor its Seerr session, as a sign-out does. Not awaited: what it
-        // clears is gone before it returns, and waiting would let a sign-in of
-        // the previous account finish while it is still the one signed in, and
-        // hand its session over again.
-        clearAllSeerrData().catch((e) =>
-          writeErrorLog(
-            `Failed to clear Seerr data: ${e instanceof Error ? e.message : e}`,
-          ),
-        );
+        const token = auth.data.AccessToken;
+        const user = auth.data.User;
+        const wentLive = await switchSessionTo(serverUrl, token, change, () => {
+          // Clear React Query cache to prevent data from previous account lingering
+          queryClient.clear();
+          storage.remove("REACT_QUERY_OFFLINE_CACHE");
+          // Nor what it signs in with: its plugin keys and Seerr address. Its
+          // other plugin settings stay until the refresh below replaces them in
+          // one write: cleared now, a tab they turn on would go and come back,
+          // which takes the app down on Apple TV.
+          forgetPluginSignIns();
+          // Nor its Seerr session, as a sign-out does. Not awaited: what it
+          // clears is gone before it returns, and waiting would let a sign-in of
+          // the previous account finish while it is still the one signed in, and
+          // hand its session over again.
+          clearAllSeerrData().catch((e) =>
+            writeErrorLog(
+              `Failed to clear Seerr data: ${e instanceof Error ? e.message : e}`,
+            ),
+          );
 
-        setUser(auth.data.User);
-        storage.set("user", JSON.stringify(auth.data.User));
-        setApi(
-          createApiWithCustomHeaders(
+          setUser(user);
+          storage.set("user", JSON.stringify(user));
+          setApi(createApiWithCustomHeaders(jellyfin, serverUrl, token));
+          storage.set("serverUrl", serverUrl);
+          storage.set("token", token);
+        });
+        if (!wentLive) {
+          // The token the password just got would otherwise stay valid,
+          // with nothing left to sign out of it.
+          endSessionOnServerAfter(Promise.resolve(), {
             jellyfin,
             serverUrl,
-            auth.data.AccessToken,
-          ),
-        );
-        storage.set("serverUrl", serverUrl);
-        storage.set("token", auth.data.AccessToken);
+            token,
+            userId: user.Id,
+          });
+          return;
+        }
 
         // Update the saved credential with new token and image tag
         await updateAccountToken(
@@ -930,6 +1061,32 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
     },
   });
 
+  /**
+   * Ends on the server the session of a saved account the user removes, once
+   * it is forgotten: until then the account still signs in with its token,
+   * which the end keeps. Not the session running now, which goes on unsaved.
+   */
+  const endRemovedSessionAfter = useCallback(
+    (
+      removed: Promise<unknown>,
+      serverUrl: string,
+      credential: ServerCredential | null,
+      headers?: Record<string, string>,
+    ) => {
+      if (!jellyfin || !credential?.token) return;
+      if (credential.token === store.get(apiAtom)?.accessToken) return;
+
+      endSessionOnServerAfter(removed, {
+        jellyfin,
+        serverUrl,
+        token: credential.token,
+        userId: credential.userId,
+        headers,
+      });
+    },
+    [jellyfin],
+  );
+
   const removeSavedCredentialMutation = useMutation({
     mutationFn: async ({
       serverUrl,
@@ -938,10 +1095,32 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
       serverUrl: string;
       userId: string;
     }) => {
-      await deleteAccountCredential(serverUrl, userId);
+      const credential = await savedCredentialOrNone(serverUrl, userId);
+      const removed = deleteAccountCredential(serverUrl, userId);
+      endRemovedSessionAfter(removed, serverUrl, credential);
+      await removed;
     },
     onError: (error) => {
       console.error("Failed to remove saved credential:", error);
+    },
+  });
+
+  const removeSavedServerMutation = useMutation({
+    mutationFn: async (serverUrl: string) => {
+      // A keychain that will not hand the tokens over leaves their sessions
+      // running, but must not keep the server.
+      const credentials = await getServerAccounts(serverUrl).catch(() => []);
+      // Read now: they go with the server, and a gateway in front of it
+      // refuses the end without them.
+      const headers = proxyHeadersNow(serverUrl);
+      const removed = removeServerFromList(serverUrl);
+      for (const credential of credentials) {
+        endRemovedSessionAfter(removed, serverUrl, credential, headers);
+      }
+      await removed;
+    },
+    onError: (error) => {
+      console.error("Failed to remove saved server:", error);
     },
   });
 
@@ -962,6 +1141,17 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
     [jellyfin, api?.accessToken],
   );
 
+  // Set when the address the session runs on is replaced under it. The
+  // requests in flight at that moment went to the old address, so once every
+  // screen has rendered with the new api (their effects run before this one)
+  // what is on screen is asked for again.
+  const refetchAfterAddressChangeRef = useRef(false);
+  useEffect(() => {
+    if (!refetchAfterAddressChangeRef.current) return;
+    refetchAfterAddressChangeRef.current = false;
+    void queryClient.invalidateQueries();
+  }, [api, queryClient]);
+
   const [loaded, setLoaded] = useState(false);
   const [initialLoaded, setInitialLoaded] = useState(false);
 
@@ -973,9 +1163,9 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
 
   useEffect(() => {
     const initializeJellyfin = async () => {
-      if (!jellyfin) return;
-
       try {
+        if (!jellyfin) return;
+
         // Run migration to multi-account format (once)
         await migrateToMultiAccount();
         // After it: both rewrite the saved servers.
@@ -1003,57 +1193,101 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
           // offline this call hangs for the full OS TCP timeout (75-120s) and
           // blocks splash dismissal. The cached storedUser (set above) is enough
           // to render; on success we just refresh it.
-          getUserApi(apiInstance)
-            .getCurrentUser()
-            .then(async (response) => {
-              // The response can resolve long after startup (no axios timeout).
-              // If the session changed meanwhile (logout, account switch), drop
-              // it instead of repopulating a stale user / re-saving credentials.
-              if (getTokenFromStorage() !== token) return;
-              setUser(response.data);
+          const validateSession = (apiInstance: Api, serverUrl: string) =>
+            getUserApi(apiInstance)
+              .getCurrentUser()
+              .then(async (response) => {
+                // The response can resolve long after startup (no axios timeout).
+                // If the session changed meanwhile (logout, account switch), drop
+                // it instead of repopulating a stale user / its saved account.
+                if (getTokenFromStorage() !== token) return;
+                setUser(response.data);
 
-              // Migrate current session to secure storage if not already saved
-              if (storedUser?.Id && storedUser?.Name) {
-                const existingCredential = await getAccountCredential(
-                  serverUrl,
-                  storedUser.Id,
-                );
-                if (!existingCredential) {
-                  await saveAccountCredential({
+                // A session the user did not save stays unsaved: saving it here
+                // put it on the account list without protection, and kept its
+                // token alive past the sign-out.
+                if (storedUser?.Id) {
+                  const existingCredential = await getAccountCredential(
                     serverUrl,
-                    serverName: "",
-                    token,
-                    userId: storedUser.Id,
-                    username: storedUser.Name,
-                    savedAt: Date.now(),
-                    securityType: "none",
-                    primaryImageTag: response.data.PrimaryImageTag ?? undefined,
-                  });
-                } else if (
-                  response.data.PrimaryImageTag !==
-                  existingCredential.primaryImageTag
-                ) {
-                  // Update image tag if it has changed
-                  addAccountToServer(serverUrl, existingCredential.serverName, {
-                    userId: existingCredential.userId,
-                    username: existingCredential.username,
-                    securityType: existingCredential.securityType,
-                    savedAt: existingCredential.savedAt,
-                    primaryImageTag: response.data.PrimaryImageTag ?? undefined,
-                  });
+                    storedUser.Id,
+                  );
+                  if (
+                    existingCredential &&
+                    response.data.PrimaryImageTag !==
+                      existingCredential.primaryImageTag
+                  ) {
+                    // Update image tag if it has changed
+                    addAccountToServer(
+                      serverUrl,
+                      existingCredential.serverName,
+                      {
+                        userId: existingCredential.userId,
+                        username: existingCredential.username,
+                        securityType: existingCredential.securityType,
+                        savedAt: existingCredential.savedAt,
+                        primaryImageTag:
+                          response.data.PrimaryImageTag ?? undefined,
+                      },
+                    );
+                  }
                 }
+              })
+              .catch((e) => {
+                // Expected, handled case (offline, or a token the server rejects —
+                // the UI prompts re-login): warn, don't error. Log only
+                // status/message — never the raw error (axios errors carry the
+                // request config incl. the Authorization header / token).
+                console.warn(
+                  "Background user validation failed:",
+                  e?.response?.status ?? e?.message ?? "unknown error",
+                );
+              });
+
+          if (!hasLegacyRoutePrefix(serverUrl)) {
+            validateSession(apiInstance, serverUrl);
+          } else {
+            // An address saved with /emby or /mediabrowser answers nothing
+            // once its server is on Jellyfin 12, so the session moves to the
+            // root address when that is the same server. Before the
+            // validation, which looks the saved account up by address and,
+            // refreshing its picture, would list it again under the old one.
+            // Not awaited either: it asks the network.
+            void migrateLegacyServerAddress(serverUrl, {
+              // What proves the root to be this server and not another one
+              // behind the same host.
+              expectedServerId: storedUser?.ServerId,
+            }).then((movedTo) => {
+              // Signed out, or into another account, in the meantime.
+              if (
+                getTokenFromStorage() !== token ||
+                getServerUrlFromStorage() !== serverUrl
+              ) {
+                return;
               }
-            })
-            .catch((e) => {
-              // Expected, handled case (offline, or a token the server rejects —
-              // the UI prompts re-login): warn, don't error. Log only
-              // status/message — never the raw error (axios errors carry the
-              // request config incl. the Authorization header / token).
-              console.warn(
-                "Background user validation failed:",
-                e?.response?.status ?? e?.message ?? "unknown error",
+              if (!movedTo) {
+                validateSession(apiInstance, serverUrl);
+                return;
+              }
+
+              storage.set("serverUrl", movedTo);
+              // What the TV home screen was handed points at the old address.
+              clearTVDiscoverySafely();
+              const movedApi = createApiWithCustomHeaders(
+                jellyfin,
+                movedTo,
+                token,
               );
+              // On the home network the app runs on the server's local
+              // address, which did not change: only the remote one it goes
+              // back to did, and ServerUrlProvider reads that from storage.
+              setApi((current) => {
+                if (current?.basePath !== serverUrl) return current;
+                refetchAfterAddressChangeRef.current = true;
+                return movedApi;
+              });
+              validateSession(movedApi, movedTo);
             });
+          }
         }
       } catch (e) {
         // A failure here silently drops the user into an unauthenticated
@@ -1067,45 +1301,74 @@ export const JellyfinProvider: React.FC<{ children: ReactNode }> = ({
     initializeJellyfin();
   }, [jellyfin]);
 
-  const contextValue: JellyfinContextValue = {
-    discoverServers,
-    // A deep link hands the address over exactly as typed, trailing slash
-    // included, while the SDK strips one off `api.basePath`. Every later read
-    // keys on the spelling stored here, so store the canonical one.
-    setServer: (server) =>
-      setServerMutation.mutateAsync({
-        ...server,
-        address: normalizeHttpBaseUrl(server.address),
-      }),
-    removeServer: () => removeServerMutation.mutateAsync(),
-    login: (username, password, serverName, options) =>
-      loginMutation.mutateAsync({ username, password, serverName, options }),
-    saveCurrentAccount,
-    logout: () => logoutMutation.mutateAsync(),
-    initiateQuickConnect,
-    stopQuickConnectPolling,
-    loginWithSavedCredential: (serverUrl, userId) =>
-      loginWithSavedCredentialMutation.mutateAsync({ serverUrl, userId }),
-    loginWithPassword: (serverUrl, username, password) =>
-      loginWithPasswordMutation.mutateAsync({ serverUrl, username, password }),
-    removeSavedCredential: (serverUrl, userId) =>
-      removeSavedCredentialMutation.mutateAsync({ serverUrl, userId }),
-    switchServerUrl,
-  };
-
-  useEffect(() => {
-    if (loaded) {
-      SplashScreen.hideAsync();
-    }
-  }, [loaded]);
-
-  useProtectedRoute(user, loaded);
+  const contextValue = useMemo<JellyfinContextValue>(
+    () => ({
+      // A deep link hands the address over exactly as typed, trailing slash
+      // included, while the SDK strips one off `api.basePath`. Every later read
+      // keys on the spelling stored here, so store the canonical one.
+      setServer: (server) =>
+        setServerMutation.mutateAsync({
+          ...server,
+          address: normalizeHttpBaseUrl(server.address),
+        }),
+      removeServer: () => removeServerMutation.mutateAsync(),
+      login: (username, password, serverName, options) =>
+        loginMutation.mutateAsync({ username, password, serverName, options }),
+      saveCurrentAccount,
+      logout: () => logoutMutation.mutateAsync(),
+      initiateQuickConnect,
+      stopQuickConnectPolling,
+      isQuickConnectApproved,
+      quickConnectStatus,
+      loginWithSavedCredential: (serverUrl, userId) =>
+        loginWithSavedCredentialMutation.mutateAsync({ serverUrl, userId }),
+      loginWithPassword: (serverUrl, username, password) =>
+        loginWithPasswordMutation.mutateAsync({
+          serverUrl,
+          username,
+          password,
+        }),
+      removeSavedCredential: (serverUrl, userId) =>
+        removeSavedCredentialMutation.mutateAsync({ serverUrl, userId }),
+      removeSavedServer: (serverUrl) =>
+        removeSavedServerMutation.mutateAsync(serverUrl),
+      switchServerUrl,
+    }),
+    [
+      setServerMutation.mutateAsync,
+      removeServerMutation.mutateAsync,
+      loginMutation.mutateAsync,
+      saveCurrentAccount,
+      logoutMutation.mutateAsync,
+      initiateQuickConnect,
+      stopQuickConnectPolling,
+      isQuickConnectApproved,
+      quickConnectStatus,
+      loginWithSavedCredentialMutation.mutateAsync,
+      loginWithPasswordMutation.mutateAsync,
+      removeSavedCredentialMutation.mutateAsync,
+      removeSavedServerMutation.mutateAsync,
+      switchServerUrl,
+    ],
+  );
 
   return (
     <JellyfinContext.Provider value={contextValue}>
+      {/* useSegments subscribes to the route. Inside this provider, every
+          navigation would re-render it and break the memoized contextValue
+          for every useJellyfin() consumer. */}
+      <ProtectedRoute user={user} loaded={loaded} />
       {children}
     </JellyfinContext.Provider>
   );
+};
+
+const ProtectedRoute: React.FC<{ user: UserDto | null; loaded: boolean }> = ({
+  user,
+  loaded,
+}) => {
+  useProtectedRoute(user, loaded);
+  return null;
 };
 
 export const useJellyfin = (): JellyfinContextValue => {
@@ -1115,22 +1378,49 @@ export const useJellyfin = (): JellyfinContextValue => {
   return context;
 };
 
+/**
+ * Decides whether the current route matches the sign-in state. Returned by
+ * `useProtectedRoute` so the splash screen stays up until any launch redirect
+ * has landed on the right screen.
+ */
+export function redirectForAuth(
+  user: UserDto | null,
+  segments: readonly string[],
+): "/login" | "/(auth)/(tabs)/(home)/" | null {
+  const inAuthGroup = segments.length > 1 && segments[0] === "(auth)";
+  const isTopShelfLaunchRoute = segments[0] === "topshelf";
+
+  if (!user?.Id && inAuthGroup) {
+    return "/login";
+  }
+  if (user?.Id && !inAuthGroup && !isTopShelfLaunchRoute) {
+    return "/(auth)/(tabs)/(home)/";
+  }
+  return null;
+}
+
 function useProtectedRoute(user: UserDto | null, loaded = false) {
-  const segments = useSegments();
+  const segments = useSegments() as readonly string[];
   const router = useRouter();
+  const splashHiddenRef = useRef(false);
 
   useEffect(() => {
-    if (loaded === false) return;
+    // Wait for Expo Router's initial state to resolve. The `/` route matches
+    // the tabs index with segments ["(auth)", "(tabs)"].
+    if (!loaded || segments.length === 0) return;
 
-    const inAuthGroup = segments.length > 1 && segments[0] === "(auth)";
-    const isTopShelfLaunchRoute = segments[0] === "topshelf";
-
-    if (!user?.Id && inAuthGroup) {
-      router.replace("/login");
-    } else if (user?.Id && !inAuthGroup && !isTopShelfLaunchRoute) {
-      router.replace("/(auth)/(tabs)/(home)/");
+    const target = redirectForAuth(user, segments);
+    if (target) {
+      router.replace(target);
+      return;
     }
-  }, [user, segments, loaded]);
+
+    // TabsIndexGate renders a redirect in place of the navigator at the tabs index.
+    if (!splashHiddenRef.current && segments.at(-1) !== "(tabs)") {
+      splashHiddenRef.current = true;
+      releaseLaunchScreen();
+    }
+  }, [user, segments, loaded, router]);
 }
 
 export function getTokenFromStorage(): string | null {
