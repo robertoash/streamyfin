@@ -231,6 +231,9 @@ class PlayerViewModel : PlayerEngine.Delegate {
     /** The position the bar shows: under a finger, the finger's. */
     val barPosition: Double
         get() = if (isScrubbing) scrubPosition else displayPosition
+    /** The position the media session publishes: under a finger, the playback's, not the finger's. */
+    val sessionPosition: Double
+        get() = if (isScrubbing) authoritativePosition else displayPosition
     var cacheSeconds by mutableDoubleStateOf(0.0)
     /** The audio screen's session sets it too, to the speed JS publishes: it has no speed menu here. */
     var speed by mutableDoubleStateOf(1.0)
@@ -412,17 +415,19 @@ class PlayerViewModel : PlayerEngine.Delegate {
         val active = state?.takeIf { it.groupId.isNotEmpty() }
         syncScheduler.updateIdentity(active?.groupId, active?.currentPlaylistItemId, active?.connected == true)
         val previous = syncPlay
+        // Before the publish below: a hold still running would be published at the hold rate.
+        if (active != null) forceNormalSpeed()
         syncPlay = active
         // The media session offers Previous and Next from the group's queue:
-        // republish when that changes, even while paused.
+        // republish when that changes, even while paused. A join forces 1x, so
+        // it is published as every rate change is.
         if ((previous == null) != (active == null) ||
             previous?.hasPrevious != active?.hasPrevious ||
             previous?.hasNext != active?.hasNext
-        ) onPlaybackStateSync?.invoke()
+        ) publishRateChange()
         if (active == null) {
             showSyncPlayQueue = false
         } else {
-            forceNormalSpeed()
             cancelCountdown()
             countdownRemaining = null
             showStillWatching = false
@@ -924,6 +929,9 @@ class PlayerViewModel : PlayerEngine.Delegate {
         if (!capabilities.speed) return
         // Not told to JS: the speed the viewer saved stays theirs.
         if (!canChangeSpeed) { forceNormalSpeed(); return }
+        // A speed picked during a hold-to-speed replaces the hold.
+        isHoldSpeedActive = false
+        speedBeforeHold = null
         speed = newSpeed
         engine?.setSpeed(newSpeed)
         emit?.invoke("onSpeedChange", mapOf("speed" to newSpeed))

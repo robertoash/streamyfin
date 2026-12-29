@@ -127,7 +127,8 @@ class PlayerViewModelCapabilitiesTest {
     // the key out, as iOS does: a null one read as another item in JS and refused the hand-off on Android only.
     @Test
     fun aHandOffPausesAndAsksAtThePosition() {
-        val engine = RecordingLocalEngine()
+        // A play or a pause takes mpv's clock, so the engine's clock is where its last tick was.
+        val engine = RecordingLocalEngine().apply { currentPosition = 61.5 }
         val viewModel = PlayerViewModel().also { it.engine = engine }
         val events = mutableListOf<Pair<String, Map<String, Any?>>>()
         viewModel.emit = { name, payload -> events += name to payload }
