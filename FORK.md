@@ -22,7 +22,7 @@ Never force-push: every release gets its own branch, and `streamyfin-fix` moves 
 5. Move the default branch without rewriting it: `M=$(git commit-tree "streamyfin-fix-${NEW#v}^{tree}" -p streamyfin-fix -p "streamyfin-fix-${NEW#v}" -m "Streamyfin Fix on $NEW")`, `git push origin "$M:refs/heads/streamyfin-fix"` (a plain fast-forward; if refused, stop, do not force), then `git switch streamyfin-fix && git merge --ff-only origin/streamyfin-fix`. Check `git diff --quiet streamyfin-fix "streamyfin-fix-${NEW#v}"` (same tree).
 6. On a machine without the key: `store-apk-key streamyfin-fix --restore`.
 7. `JAVA_HOME=<a JDK 17> idle-run scripts/fork-release-apk.sh` (JDK 17: `~/.gradle/jdks/eclipse_adoptium-17-amd64-linux.2` on linuxmini): the SHA-256 it prints equals `store-apk-key streamyfin-fix --check`'s.
-8. `"$ANDROID_HOME"/build-tools/*/aapt2 dump badging ~/.cache/streamyfin-fix/streamyfin-fix.apk | head -n1` names `com.fredrikburmester.streamyfin.fix` and a `versionCode` above the last build's (`app.config.ts` derives it: major*10000 + minor*100 + patch).
+8. `"$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n1)/aapt2" dump badging ~/.cache/streamyfin-fix/streamyfin-fix.apk | head -n1` names `com.fredrikburmester.streamyfin.fix` and a `versionCode` above the last build's (`app.config.ts` derives it: major*10000 + minor*100 + patch).
 
 Going back: the kept APK installs over the new one only with a version code at least as high; an older code needs `adb install -r -d` (debuggable systems) or an uninstall, which loses login and settings.
 
