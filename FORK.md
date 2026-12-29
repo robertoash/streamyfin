@@ -13,6 +13,8 @@ Fork-only, not offered upstream: on Android phones and tablets the **Native** pl
 
 ## Rebuild on a new upstream release
 
+Standing rule (operator, 2026-12-29): every new upstream release without the fix is rebuilt, proven on an emulator (updates in place over the last build with login and settings kept; plays; media-session position right after seek, pause, resume, speed change, restart) and installed on the phone with `android-install streamyfin-fix ~/.cache/streamyfin-fix/streamyfin-fix.apk`. No install question and no list of what upstream changed: the operator hears only what needs their hands or what broke.
+
 Never force-push: every release gets its own branch, and `streamyfin-fix` moves onto it by a merge commit that only adds history. `streamyfin-fix^2` is always the last rebased tip (upstream tag + the fork commits, linear).
 
 1. `git fetch upstream --tags`; `NEW=v<x.y.z>`.
@@ -23,6 +25,8 @@ Never force-push: every release gets its own branch, and `streamyfin-fix` moves 
 6. On a machine without the key: `store-apk-key streamyfin-fix --restore`.
 7. `JAVA_HOME=<a JDK 17> idle-run scripts/fork-release-apk.sh` (JDK 17: `~/.gradle/jdks/eclipse_adoptium-17-amd64-linux.2` on linuxmini): the SHA-256 it prints equals `store-apk-key streamyfin-fix --check`'s.
 8. `"$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n1)/aapt2" dump badging ~/.cache/streamyfin-fix/streamyfin-fix.apk | head -n1` names `com.fredrikburmester.streamyfin.fix` and a `versionCode` above the last build's (`app.config.ts` derives it: major*10000 + minor*100 + patch).
+
+A change between releases (this file included) is committed on the current `streamyfin-fix-<version>` branch, then moves the default branch as in step 5, so step 4's `streamyfin-fix^2` carries it into the next rebase.
 
 Going back: the kept APK installs over the new one only with a version code at least as high; an older code needs `adb install -r -d` (debuggable systems) or an uninstall, which loses login and settings.
 
