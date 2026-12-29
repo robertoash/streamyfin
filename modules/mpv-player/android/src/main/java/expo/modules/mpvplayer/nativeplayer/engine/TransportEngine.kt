@@ -27,6 +27,8 @@ interface TransportEngine {
         fun onTracksReady()
         fun onError(message: String)
         fun onVideoDimensionsChanged(width: Int, height: Int)
+        /** mpv restarted playback (after a seek, or at the start) at [position], its own clock; already reported as progress. */
+        fun onPlaybackRestarted(position: Double, duration: Double, cacheSeconds: Double) {}
         fun onPlaybackEnded() {}
         fun onChaptersChanged(chapters: List<Map<String, Any>>) {}
         // Dead on Android (no HDR detection); kept for iOS parity.
