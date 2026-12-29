@@ -10,6 +10,13 @@ import type { WithCastOptions } from "./plugins/withCast";
 const FORK_NAME = "Streamyfin Fix";
 const FORK_ANDROID_PACKAGE = "com.fredrikburmester.streamyfin.fix";
 
+const forkVersionCode = (version: string | undefined): number => {
+  const [major = 0, minor = 0, patch = 0] = (version ?? "")
+    .split(".")
+    .map((part) => Number.parseInt(part, 10) || 0);
+  return major * 10000 + minor * 100 + patch;
+};
+
 // Build metadata, injected into `extra.build` and read at runtime via
 // expo-constants (see utils/version.ts). Sources in priority order:
 // EAS cloud build → GitHub Actions → explicit EXPO_PUBLIC_* → local git → null.
@@ -123,6 +130,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   config.android = {
     ...config.android,
     package: FORK_ANDROID_PACKAGE,
+    // major*10000 + minor*100 + patch, so every release updates over the last
+    // (0.56.0 is 5600); the 0.55.2 build carried Expo's default 1.
+    versionCode: forkVersionCode(config.version),
     ...(process.env.GOOGLE_SERVICES_JSON
       ? { googleServicesFile: process.env.GOOGLE_SERVICES_JSON }
       : {}),
