@@ -7,6 +7,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 
 /** What the media session is told of the rate when a hold-to-speed meets a group join or a picked speed. */
 @RunWith(RobolectricTestRunner::class)
@@ -27,6 +29,32 @@ class HoldSpeedRepublishTest {
 
         assertEquals(1.0, viewModel.playbackRate, 0.0)
         assertEquals(1.0, rates.last(), 0.0)
+    }
+
+    // mpv plays out its queued audio at the hold rate first: the join is republished from the
+    // first tick that moves at 1x, as a rate change is.
+    @Test
+    fun joiningAGroupDuringAHoldIsRepublishedOnceTheBaseSpeedRuns() {
+        val viewModel = PlayerViewModel()
+        val engine = RecordingLocalEngine().apply { currentPosition = 100.0 }
+        viewModel.engine = engine
+        viewModel.onPositionChanged(100.0, 3600.0, 0.0)
+        viewModel.onPauseChanged(isPaused = false)
+        viewModel.onPositionChanged(100.04, 3600.0, 0.0)
+        viewModel.startHoldSpeed()
+        viewModel.updateSyncPlay(SyncPlayStateRecord().apply {
+            groupId = "group"
+            connected = true
+        })
+        var publishes = 0
+        viewModel.onPlaybackStateSync = { publishes++ }
+
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1000))
+        viewModel.onPositionChanged(101.0, 3600.0, 0.0)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1000))
+        viewModel.onPositionChanged(102.0, 3600.0, 0.0)
+
+        assertEquals(1, publishes)
     }
 
     // A speed picked during a hold wins at once: the hold ends, and lifting the finger changes nothing.
